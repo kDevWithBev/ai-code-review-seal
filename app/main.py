@@ -130,27 +130,32 @@ def _issue_seal(review_id: str) -> Optional[Dict[str, Any]]:
         return existing
 
     seal_id = new_seal_id()
-    created = now_iso()
-    payload = make_payload({
-        "seal_id": seal_id,
-        "repo": f"{review['repo_owner']}/{review['repo_name']}",
-        "commit": review.get("head_sha"),
-        "review_id": review["id"],
-        "score": review.get("score"),
-        "issued_at": created,
-        "mode": review.get("mode", "llm"),
-        "seal_type": "official_llm",
-    })
+    payload = make_payload(
+        seal_id=seal_id,
+        review_id=review["id"],
+        repo_full_name=f"{review['repo_owner']}/{review['repo_name']}",
+        head_sha=review.get("head_sha") or "",
+        score=int(review.get("score") or 0),
+    )
+    # add explicit mode/type fields for policy clarity
+    payload["mode"] = review.get("mode", "llm")
+    payload["seal_type"] = "official_llm"
+
     signature = sign_payload(payload)
-    token = make_seal_token(payload, signature)
-    verify_url = f"{APP_BASE_URL}/verify/{seal_id}"
-    image_path = str(render_seal_image(seal_id, f"{review['repo_owner']}/{review['repo_name']}", review.get("head_sha") or "", review.get("score") or 0, verify_url))
+    token = make_seal_token(seal_id, payload, signature)
+    image_path = str(render_seal_image(
+        seal_id=seal_id,
+        repo_full_name=f"{review['repo_owner']}/{review['repo_name']}",
+        head_sha=review.get("head_sha") or "",
+        score=int(review.get("score") or 0),
+        issued_at=payload["issued_at"],
+    ))
 
     with db() as conn:
         conn.execute(
             """INSERT INTO seals (id, review_id, created_at, repo_full_name, head_sha, score, status, signature, payload_json, seal_token, image_path)
                VALUES (?, ?, ?, ?, ?, ?, 'valid', ?, ?, ?, ?)""",
-            (seal_id, review_id, created, f"{review['repo_owner']}/{review['repo_name']}", review.get("head_sha"), review.get("score") or 0, signature, json.dumps(payload), token, image_path),
+            (seal_id, review_id, payload["issued_at"], f"{review['repo_owner']}/{review['repo_name']}", review.get("head_sha"), review.get("score") or 0, signature, json.dumps(payload), token, image_path),
         )
         conn.execute("UPDATE reviews SET seal_id=? WHERE id=?", (seal_id, review_id))
     return _get_seal(seal_id)
