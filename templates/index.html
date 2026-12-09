@@ -131,21 +131,21 @@ token=&lt;seal_token&gt;</pre>
       </div>
       {% if reviews %}
       <div class="table-wrap">
-        <table>
+        <table class="reviews-table">
           <thead>
             <tr><th>Time (UTC)</th><th>Repository</th><th>Target</th><th>Type</th><th>Score</th><th>Status</th><th>Seal</th><th></th></tr>
           </thead>
           <tbody>
             {% for r in reviews %}
             <tr>
-              <td class="mono small">{{ r.created_at[:19].replace('T',' ') }}</td>
-              <td>{{ r.repo_owner }}/{{ r.repo_name }}</td>
-              <td class="mono small">{% if r.pr_number %}PR #{{ r.pr_number }}{% else %}{{ r.ref or 'default' }}{% endif %} @ {{ (r.head_sha or '')[:7] }}</td>
-              <td>{% if r.mode == 'llm' %}<span class="tag paid">LLM</span>{% else %}<span class="tag">Free</span>{% endif %}</td>
-              <td><span class="score">{{ r.score }}/100</span></td>
-              <td><span class="pill {{ r.status }}">{{ r.status }}</span></td>
-              <td>{% if r.seal_id %}<a class="mono small" href="/verify/{{ r.seal_id }}">{{ r.seal_id }}</a>{% else %}<span class="muted">—</span>{% endif %}</td>
-              <td><a class="btn small" href="/reviews/{{ r.id }}">Open</a></td>
+              <td class="mono small" data-label="Time (UTC)">{{ r.created_at[:19].replace('T',' ') }}</td>
+              <td data-label="Repository">{{ r.repo_owner }}/{{ r.repo_name }}</td>
+              <td class="mono small" data-label="Target">{% if r.pr_number %}PR #{{ r.pr_number }}{% else %}{{ r.ref or 'default' }}{% endif %} @ {{ (r.head_sha or '')[:7] }}</td>
+              <td data-label="Type">{% if r.mode == 'llm' %}<span class="tag paid">LLM</span>{% else %}<span class="tag">Free</span>{% endif %}</td>
+              <td data-label="Score"><span class="score">{{ r.score }}/100</span></td>
+              <td data-label="Status"><span class="pill {{ r.status }}">{{ r.status }}</span></td>
+              <td data-label="Seal">{% if r.seal_id %}<a class="mono small" href="/verify/{{ r.seal_id }}">{{ r.seal_id }}</a>{% else %}<span class="muted">—</span>{% endif %}</td>
+              <td class="row-action" data-label=""><a class="btn small" href="/reviews/{{ r.id }}">Open</a></td>
             </tr>
             {% endfor %}
           </tbody>
