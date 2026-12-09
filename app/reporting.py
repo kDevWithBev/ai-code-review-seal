@@ -43,6 +43,13 @@ def build_report_md(review: Dict[str, Any], findings: List[Dict[str, Any]]) -> s
         lines.append(f"- Model: `{cost.get('model')}`")
         if cost.get('llm_provider'):
             lines.append(f"- LLM provider: {cost.get('llm_provider')}")
+        meta = cost.get('llm_meta') or {}
+        if meta.get('operation_id'):
+            lines.append(f"- Flovia operation ID: `{meta.get('operation_id')}`")
+        if meta.get('response_id'):
+            lines.append(f"- LLM response ID: `{meta.get('response_id')}`")
+        if meta.get('status'):
+            lines.append(f"- LLM response status: {meta.get('status')}")
         lines.append(f"- Files included in LLM context: {cost.get('files_included')} / {cost.get('files_considered')}")
         lines.append(f"- Estimated input/output tokens (per review): {cost.get('estimated_input_tokens')} / {cost.get('estimated_output_tokens')}")
         if cost.get('bundle_reviews'):

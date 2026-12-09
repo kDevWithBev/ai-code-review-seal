@@ -108,7 +108,7 @@
         <h2>Official seal</h2>
         {% if seal %}
           <p class="muted">This official seal is bound to commit <span class="mono">{{ (review.head_sha or '')[:12] }}</span>. Verification confirms it was issued by this app for that commit after a passing LLM review.</p>
-          <div class="seal-box">
+          <div class="seal-box compact">
             <img src="/seal/{{ seal.id }}/download" alt="Verified seal" class="seal-img" />
           </div>
           <div class="meta-list">

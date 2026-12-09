@@ -378,6 +378,12 @@ async def llm_review(files: List[Dict[str, Any]], heuristic: Dict[str, Any]) -> 
         f"{heuristic.get('findings', [])[:20]}\n\nPATCHES:\n" + patch_text
     )
 
+    meta: Dict[str, Any] = {
+        "provider": "flovia" if _is_flovia_api() else "openai-compatible",
+        "model": LLM_MODEL,
+        "endpoint": None,
+    }
+
     try:
         async with httpx.AsyncClient(timeout=120) as client:
             if _is_flovia_api():
@@ -388,8 +394,10 @@ async def llm_review(files: List[Dict[str, Any]], heuristic: Dict[str, Any]) -> 
                     "max_output_tokens": min(2000, max(200, LLM_ESTIMATED_OUTPUT_TOKENS)),
                 }
                 op_id = "op_review_" + uuid.uuid4().hex[:24]
+                endpoint = f"{LLM_API_BASE.rstrip('/')}/openai/v1/responses"
+                meta.update({"endpoint": endpoint, "operation_id": op_id})
                 r = await client.post(
-                    f"{LLM_API_BASE.rstrip('/')}/openai/v1/responses",
+                    endpoint,
                     headers={
                         "Authorization": f"Bearer {LLM_API_KEY}",
                         "Content-Type": "application/json",
@@ -406,6 +414,12 @@ async def llm_review(files: List[Dict[str, Any]], heuristic: Dict[str, Any]) -> 
                         detail = (r.text or "")[:200]
                     raise LLMReviewError(f"Flovia LLM request failed (HTTP {r.status_code}). {detail}".strip())
                 data = r.json()
+                meta.update({
+                    "response_id": data.get("id"),
+                    "status": data.get("status"),
+                    "generation_code": data.get("generation_code"),
+                    "created_at": data.get("created_at"),
+                })
                 content = _extract_openai_responses_text(data)
                 if not content:
                     # may be pending/unknown/incomplete response shape
@@ -413,8 +427,10 @@ async def llm_review(files: List[Dict[str, Any]], heuristic: Dict[str, Any]) -> 
                     gcode = data.get("generation_code") or data.get("error", {}).get("code")
                     raise LLMReviewError(f"Flovia LLM response did not contain review text (status={status}, code={gcode}).")
             else:
+                endpoint = f"{LLM_API_BASE.rstrip('/')}/chat/completions"
+                meta.update({"endpoint": endpoint})
                 r = await client.post(
-                    f"{LLM_API_BASE.rstrip('/')}/chat/completions",
+                    endpoint,
                     headers={"Authorization": f"Bearer {LLM_API_KEY}", "Content-Type": "application/json"},
                     json={
                         "model": LLM_MODEL,
@@ -435,6 +451,10 @@ async def llm_review(files: List[Dict[str, Any]], heuristic: Dict[str, Any]) -> 
                         detail = (r.text or "")[:200]
                     raise LLMReviewError(f"LLM request failed (HTTP {r.status_code}). {detail}".strip())
                 data = r.json()
+                meta.update({
+                    "response_id": data.get("id"),
+                    "model": data.get("model") or LLM_MODEL,
+                })
                 content = data["choices"][0]["message"]["content"]
     except LLMReviewError:
         raise
@@ -459,7 +479,7 @@ async def llm_review(files: List[Dict[str, Any]], heuristic: Dict[str, Any]) -> 
                 "message": str(it.get("message", "")).strip()[:500],
                 "recommendation": str(it.get("recommendation", "")).strip()[:800],
             })
-        return {"summary": str(parsed.get("summary", "")).strip()[:1000], "findings": out}
+        return {"summary": str(parsed.get("summary", "")).strip()[:1000], "findings": out, "engine": "llm", "meta": meta}
     except Exception:
         return None
 

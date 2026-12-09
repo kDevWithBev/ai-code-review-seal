@@ -105,8 +105,9 @@ th { font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; color:
 .sev-medium { color: #a16207; }
 .sev-low { color: #2f5f98; }
 
-.seal-box { background: #f7faf8; border: 1px solid #e6ece9; border-radius: 10px; padding: 12px; margin: 12px 0; }
-.seal-img { width: 100%; max-width: 520px; height: auto; display: block; border-radius: 6px; border: 1px solid #dbe7e0; }
+.seal-box { background: #f7faf8; border: 1px solid #e6ece9; border-radius: 10px; padding: 12px; margin: 12px 0; display: inline-block; max-width: 100%; }
+.seal-img { width: 100%; max-width: 320px; height: auto; display: block; border-radius: 6px; border: 1px solid #dbe7e0; }
+.seal-box.compact .seal-img { max-width: 260px; }
 .meta-list { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
 .meta-list .k { color: var(--muted); font-weight: 600; margin-right: 8px; }
 .meta-list.big { gap: 12px; margin-top: 20px; font-size: 1rem; }
