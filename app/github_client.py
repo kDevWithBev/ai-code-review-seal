@@ -10,6 +10,18 @@ class GitHubError(Exception):
     pass
 
 
+def _raise_for_github_error(r: httpx.Response, context: str = "GitHub API error") -> None:
+    msg = r.text[:300]
+    lower = msg.lower()
+    if r.status_code == 403 and "rate limit" in lower:
+        raise GitHubError(
+            "GitHub API rate limit exceeded. Add a GITHUB_TOKEN env var on the server (GitHub personal access token) for higher limits, then retry."
+        )
+    if r.status_code == 404:
+        raise GitHubError("GitHub resource not found (or the repo/PR is private and GITHUB_TOKEN is not configured).")
+    raise GitHubError(f"{context}: {r.status_code} {msg}")
+
+
 def _headers() -> Dict[str, str]:
     h = {
         "Accept": "application/vnd.github+json",
@@ -43,10 +55,8 @@ async def fetch_pr(owner: str, repo: str, pr_number: int) -> Dict[str, Any]:
     url = f"{GITHUB_API}/repos/{owner}/{repo}/pulls/{pr_number}"
     async with httpx.AsyncClient(timeout=30) as client:
         r = await client.get(url, headers=_headers())
-        if r.status_code == 404:
-            raise GitHubError("Pull request not found (or repo is private without token).")
         if r.status_code >= 400:
-            raise GitHubError(f"GitHub API error: {r.status_code} {r.text[:200]}")
+            _raise_for_github_error(r, "GitHub API error fetching pull request")
         return r.json()
 
 
@@ -58,7 +68,7 @@ async def fetch_pr_files(owner: str, repo: str, pr_number: int) -> List[Dict[str
             url = f"{GITHUB_API}/repos/{owner}/{repo}/pulls/{pr_number}/files"
             r = await client.get(url, headers=_headers(), params={"per_page": 100, "page": page})
             if r.status_code >= 400:
-                raise GitHubError(f"GitHub API error fetching files: {r.status_code} {r.text[:200]}")
+                _raise_for_github_error(r, "GitHub API error fetching PR files")
             batch = r.json()
             if not batch:
                 break
@@ -75,10 +85,8 @@ async def fetch_repo(owner: str, repo: str) -> Dict[str, Any]:
     url = f"{GITHUB_API}/repos/{owner}/{repo}"
     async with httpx.AsyncClient(timeout=30) as client:
         r = await client.get(url, headers=_headers())
-        if r.status_code == 404:
-            raise GitHubError("Repository not found (or private without token).")
         if r.status_code >= 400:
-            raise GitHubError(f"GitHub API error: {r.status_code} {r.text[:200]}")
+            _raise_for_github_error(r, "GitHub API error fetching repository")
         return r.json()
 
 
@@ -89,7 +97,7 @@ async def fetch_compare(owner: str, repo: str, base: str, head: str) -> Dict[str
     async with httpx.AsyncClient(timeout=30) as client:
         r = await client.get(url, headers=_headers())
         if r.status_code >= 400:
-            raise GitHubError(f"GitHub compare error: {r.status_code} {r.text[:200]}")
+            _raise_for_github_error(r, "GitHub compare error")
         return r.json()
 
 
@@ -100,7 +108,7 @@ async def fetch_latest_commit_sha(owner: str, repo: str, ref: Optional[str] = No
     async with httpx.AsyncClient(timeout=30) as client:
         r = await client.get(url, headers=_headers())
         if r.status_code >= 400:
-            raise GitHubError(f"Could not resolve ref '{branch}': {r.status_code} {r.text[:200]}")
+            _raise_for_github_error(r, f"Could not resolve ref '{branch}'")
         data = r.json()
         return data["sha"]
 
@@ -110,6 +118,6 @@ async def fetch_commit_files(owner: str, repo: str, sha: str) -> List[Dict[str, 
     async with httpx.AsyncClient(timeout=30) as client:
         r = await client.get(url, headers=_headers())
         if r.status_code >= 400:
-            raise GitHubError(f"GitHub API error fetching commit: {r.status_code} {r.text[:200]}")
+            _raise_for_github_error(r, "GitHub API error fetching commit")
         data = r.json()
         return data.get("files", [])
