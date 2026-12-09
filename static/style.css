@@ -172,3 +172,42 @@ th { font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; color:
 .consent a { color: var(--brand); }
 .legal-list { padding-left: 20px; color: #31423a; }
 .legal-list li { margin: 12px 0; }
+
+/* mobile refinements */
+html, body { overflow-x: hidden; }
+img { max-width: 100%; height: auto; }
+.actions form { display: inline-flex; }
+.brand { min-width: 0; }
+.links { flex-wrap: wrap; }
+
+@media (max-width: 900px) {
+  .wrap { padding: 0 18px; }
+  .hero { padding: 28px 0 8px; }
+  .hero h1 { font-size: 2rem; }
+}
+
+@media (max-width: 600px) {
+  .wrap { padding: 0 14px; }
+  .card { padding: 18px; }
+  .hero h1 { font-size: 1.75rem; line-height: 1.2; }
+  .lede { font-size: .98rem; }
+  .actions { flex-direction: column; align-items: stretch; }
+  .actions .btn, .actions form, .actions form .btn { width: 100%; }
+  .actions form { display: block; }
+  .review-head { gap: 14px; }
+  .repo-title { font-size: 1.45rem; word-break: break-word; }
+  .score-big { font-size: 2.2rem; }
+  .verify-result { flex-direction: column; gap: 10px; }
+  .meta-list .k { display: block; margin-bottom: 2px; }
+  .plan-option { padding: 12px; }
+  .table-wrap { margin: 0 -4px; }
+  th, td { padding: 10px 8px; }
+}
+
+@media (max-width: 420px) {
+  .stats { grid-template-columns: 1fr 1fr; }
+  .hero-pills { gap: 8px; }
+  .hero-pill { font-size: .74rem; padding: 6px 10px; }
+  .btn { width: 100%; }
+  .links { gap: 12px; }
+}
