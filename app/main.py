@@ -222,9 +222,24 @@ async def _run_review(
 
     cost_estimate = None
     if mode == "llm":
-        cost_estimate = estimate_llm_cost(files)
-        cost_estimate["bundle_reviews"] = LLM_BUNDLE_REVIEWS
-        cost_estimate["bundle_note"] = f"Quote covers {LLM_BUNDLE_REVIEWS} LLM reviews total (initial + re-reviews after fixes)."
+        single = estimate_llm_cost(files)
+        from .payments import apply_fees
+        bundle_subtotal = round(single.get("estimated_total_usd", 0) * LLM_BUNDLE_REVIEWS, 6)
+        priced = apply_fees(bundle_subtotal)
+        cost_estimate = {
+            **single,
+            "bundle_reviews": LLM_BUNDLE_REVIEWS,
+            "bundle_note": f"Includes {LLM_BUNDLE_REVIEWS} LLM reviews total (1 initial + {max(0, LLM_BUNDLE_REVIEWS-1)} re-reviews after fixes).",
+            "llm_cost_usd": priced.get("llm_cost_usd", bundle_subtotal),
+            "service_fee_usd": priced.get("service_fee_usd", 0),
+            "percent_fee_usd": priced.get("percent_fee_usd", 0),
+            "network_fee_usd": priced.get("network_fee_usd", priced.get("flat_fee_usd")),
+            "subtotal_usd": priced.get("subtotal_usd"),
+            "fee_usd": priced.get("fee_usd"),
+            "total_usd": priced.get("total_usd"),
+            "estimated_total_usd": priced.get("total_usd"),
+            "payment_note": "Owner billing-token bypass (no ETH payment charged)." if (billing_token and not quote) else None,
+        }
         if quote and quote.get("estimate_json"):
             try:
                 paid_est = json.loads(quote["estimate_json"])
@@ -285,7 +300,13 @@ async def _run_review(
         _mark_quote_used(quote["id"], review_id)
 
     if passed and seal_eligible:
-        _issue_seal(review_id)
+        seal = _issue_seal(review_id)
+        if seal:
+            review_row["seal_id"] = seal["id"]
+            report_md = build_report_md(review_row, result["findings"])
+            report_path.write_text(report_md, encoding="utf-8")
+            with db() as conn:
+                conn.execute("UPDATE reviews SET report_md=?, report_path=? WHERE id=?", (report_md, str(report_path), review_id))
 
     return review_id
 

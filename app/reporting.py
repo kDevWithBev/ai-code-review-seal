@@ -42,11 +42,19 @@ def build_report_md(review: Dict[str, Any], findings: List[Dict[str, Any]]) -> s
         lines.append("## LLM review cost estimate")
         lines.append(f"- Model: `{cost.get('model')}`")
         lines.append(f"- Files included in LLM context: {cost.get('files_included')} / {cost.get('files_considered')}")
-        lines.append(f"- Estimated input tokens: {cost.get('estimated_input_tokens')}")
-        lines.append(f"- Estimated output tokens: {cost.get('estimated_output_tokens')}")
-        lines.append(f"- Estimated API cost: ${cost.get('estimated_api_cost_usd')}")
-        lines.append(f"- Estimated total (incl. service margin): **${cost.get('estimated_total_usd')} USD**")
-        lines.append(f"- Note: {cost.get('note')}")
+        lines.append(f"- Estimated input/output tokens (per review): {cost.get('estimated_input_tokens')} / {cost.get('estimated_output_tokens')}")
+        if cost.get('bundle_reviews'):
+            lines.append(f"- Bundle: {cost.get('bundle_reviews')} LLM reviews (initial + re-reviews)")
+        lines.append(f"- Estimated LLM/API cost (bundle): ${cost.get('llm_cost_usd', cost.get('estimated_api_cost_usd'))} USD")
+        if cost.get('service_fee_usd') is not None:
+            lines.append(f"- Service fee: ${cost.get('service_fee_usd')} USD")
+        if cost.get('fee_usd') is not None:
+            lines.append(f"- Network/ops + percent fee: ${cost.get('fee_usd')} USD")
+        lines.append(f"- Estimated total: **${cost.get('estimated_total_usd', cost.get('total_usd'))} USD** (ETH quoted at payment time)")
+        if cost.get('payment_note'):
+            lines.append(f"- Payment note: {cost.get('payment_note')}")
+        if cost.get('note'):
+            lines.append(f"- Note: {cost.get('note')}")
         lines.append("")
 
     lines.append("## Summary")
