@@ -598,6 +598,21 @@ async def seal_token(seal_id: str):
     return {"seal_id": seal_id, "token": seal["seal_token"], "verify_url": f"{APP_BASE_URL}/verify/{seal_id}"}
 
 
+@app.get("/legal", response_class=HTMLResponse)
+async def legal_page(request: Request):
+    return templates.TemplateResponse(request, "legal.html", {"request": request, "app_base_url": APP_BASE_URL})
+
+
+@app.get("/terms", response_class=HTMLResponse)
+async def terms_page(request: Request):
+    return templates.TemplateResponse(request, "legal.html", {"request": request, "app_base_url": APP_BASE_URL})
+
+
+@app.get("/privacy", response_class=HTMLResponse)
+async def privacy_page(request: Request):
+    return templates.TemplateResponse(request, "legal.html", {"request": request, "app_base_url": APP_BASE_URL})
+
+
 @app.get("/verify/{seal_id}", response_class=HTMLResponse)
 async def verify_page(request: Request, seal_id: str):
     result = _verify_seal_id(seal_id)
