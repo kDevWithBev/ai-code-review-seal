@@ -464,24 +464,28 @@ async def llm_review(files: List[Dict[str, Any]], heuristic: Dict[str, Any]) -> 
     import json
     try:
         parsed = json.loads(content)
-        if not isinstance(parsed.get("findings"), list):
-            return None
-        out = []
-        for it in parsed["findings"]:
-            sev = str(it.get("severity", "info")).lower()
-            if sev not in SEVERITY_ORDER:
-                sev = "info"
-            out.append({
-                "severity": sev,
-                "category": str(it.get("category", "security"))[:40],
-                "file": it.get("file"),
-                "line": (str(it.get("line")) if it.get("line") is not None else None),
-                "message": str(it.get("message", "")).strip()[:500],
-                "recommendation": str(it.get("recommendation", "")).strip()[:800],
-            })
-        return {"summary": str(parsed.get("summary", "")).strip()[:1000], "findings": out, "engine": "llm", "meta": meta}
-    except Exception:
-        return None
+    except Exception as e:
+        snippet = (content or "")[:300].replace("\n", " ")
+        raise LLMReviewError(f"LLM returned non-JSON output ({e.__class__.__name__}). Response start: {snippet}")
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("findings"), list):
+        snippet = (content or "")[:300].replace("\n", " ")
+        raise LLMReviewError(f"LLM response missing required JSON fields (summary/findings). Response start: {snippet}")
+    out = []
+    for it in parsed.get("findings", []):
+        if not isinstance(it, dict):
+            continue
+        sev = str(it.get("severity", "info")).lower()
+        if sev not in SEVERITY_ORDER:
+            sev = "info"
+        out.append({
+            "severity": sev,
+            "category": str(it.get("category", "security"))[:40],
+            "file": it.get("file"),
+            "line": (str(it.get("line")) if it.get("line") is not None else None),
+            "message": str(it.get("message", "")).strip()[:500],
+            "recommendation": str(it.get("recommendation", "")).strip()[:800],
+        })
+    return {"summary": str(parsed.get("summary", "LLM review completed.")).strip()[:1000], "findings": out, "engine": "llm", "meta": meta}
 
 
 def merge_reviews(heuristic: Dict[str, Any], llm: Optional[Dict[str, Any]]) -> Dict[str, Any]:
