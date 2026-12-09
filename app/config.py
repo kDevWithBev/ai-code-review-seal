@@ -26,16 +26,21 @@ LLM_MIN_CHARGE_USD = float(os.environ.get("LLM_MIN_CHARGE_USD", "0.99"))
 # Paid bundle includes the initial LLM review + this many re-reviews after fixes.
 LLM_BUNDLE_REVIEWS = int(os.environ.get("LLM_BUNDLE_REVIEWS", "3"))  # 1 initial + 2 fixes
 
-# ETH payment config (EVM)
+# ETH payment config (EVM). Defaults set for Base (L2) for low fees.
 PAYMENT_RECEIVER_ADDRESS = os.environ.get("PAYMENT_RECEIVER_ADDRESS", "")  # 0x...
-ETH_RPC_URL = os.environ.get("ETH_RPC_URL", "https://cloudflare-eth.com")  # public read RPC; can replace with your own
-ETH_CHAIN_ID = int(os.environ.get("ETH_CHAIN_ID", "1"))  # 1 = Ethereum mainnet
-ETHERSCAN_TX_BASE = os.environ.get("ETHERSCAN_TX_BASE", "https://etherscan.io/tx/")
+ETH_RPC_URL = os.environ.get("ETH_RPC_URL", "https://mainnet.base.org")  # Base mainnet RPC; replace with your own for reliability
+ETH_CHAIN_ID = int(os.environ.get("ETH_CHAIN_ID", "8453"))  # 8453 = Base mainnet
+ETH_CHAIN_NAME = os.environ.get("ETH_CHAIN_NAME", "Base")
+ETHERSCAN_TX_BASE = os.environ.get("ETHERSCAN_TX_BASE", "https://basescan.org/tx/")
 # Flat fee added to cover gas/ops variance (USD), plus optional percent
-PAYMENT_FLAT_FEE_USD = float(os.environ.get("PAYMENT_FLAT_FEE_USD", "0.50"))
+PAYMENT_FLAT_FEE_USD = float(os.environ.get("PAYMENT_FLAT_FEE_USD", "0.25"))
 PAYMENT_FEE_PERCENT = float(os.environ.get("PAYMENT_FEE_PERCENT", "2"))
 # How long a quoted ETH amount is valid
 QUOTE_TTL_SECONDS = int(os.environ.get("QUOTE_TTL_SECONDS", "900"))  # 15 min
+
+# Owner/testing bypass for LLM runs (optional). For real paid mode keep these off.
+BILLING_ACCESS_TOKEN = os.environ.get("BILLING_ACCESS_TOKEN", "")
+ALLOW_UNPAID_LLM_REVIEWS = os.environ.get("ALLOW_UNPAID_LLM_REVIEWS", "false").lower() == "true"
 
 APP_BASE_URL = os.environ.get("APP_BASE_URL", "http://localhost:8000").rstrip("/")
 

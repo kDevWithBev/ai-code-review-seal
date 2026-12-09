@@ -79,7 +79,7 @@
               </div>
               <button type="button" class="btn" id="connect-wallet">Connect wallet</button>
             </div>
-            <div class="muted small">Payment is sent as ETH to the app's configured receiver. You’ll sign the transaction in your wallet. We never ask for private keys/seed phrases.</div>
+            <div class="muted small">Payment is sent as ETH on <strong>{{ eth_chain_name }}</strong> (chain ID {{ eth_chain_id }}) to the app's configured receiver. You’ll sign the transaction in your wallet. We never ask for private keys/seed phrases.{% if not payments_configured %} <strong>Payments are not configured on this server yet.</strong>{% endif %}</div>
             <label style="margin-top:10px">Owner billing token (optional, for server owner testing)
               <input type="text" name="billing_token" id="billing_token" placeholder="Only needed if server allows token-based LLM runs" />
             </label>
@@ -248,7 +248,7 @@ payBtn.addEventListener('click', async () => {
     const qres = await fetch('/quote', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body});
     const quote = await qres.json();
     if(!qres.ok){ payResult.textContent = 'Quote failed: ' + (quote.detail || JSON.stringify(quote)); return; }
-    payResult.innerHTML = 'Quote created. Bundle: ' + quote.bundle_reviews + ' reviews. Total: $' + quote.total_usd + ' USD (~' + quote.payment.amount_eth + ' ETH).<br/>Requesting wallet transaction...';
+    payResult.innerHTML = 'Quote created. Bundle: ' + quote.bundle_reviews + ' reviews. Total: $' + quote.total_usd + ' USD (~' + quote.payment.amount_eth + ' ETH on ' + (quote.payment.chain_name || 'selected chain') + ').<br/>Requesting wallet transaction...';
 
     // ensure chain
     const chainHex = '0x' + CHAIN_ID.toString(16);

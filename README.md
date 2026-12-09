@@ -1,78 +1,108 @@
-# AI Code Review (GitHub) + Verifiable Security Seal
+# vibecodechkr
 
-A small web app that runs AI-assisted security code reviews on GitHub repositories/PRs, produces a Markdown report with recommended actions, supports resubmitting amended code, and issues a **verifiable security seal** when a review passes.
+vibecodechkr is a web app for GitHub-based code security reviews. It generates a Markdown report with recommended actions, supports resubmitting amended code, and issues a **verifiable official seal** only for passing paid LLM reviews.
 
 ## What it does
 
-- **GitHub-based reviews**: paste a GitHub repo/PR URL. The app fetches the PR diff (or latest commit files) from GitHub and scans it.
-- **Actionable report**: generates a `.md` report with findings and recommended actions.
-- **Resubmit amended code**: after pushing fixes to GitHub, click **Resubmit / Re-run review** to scan the latest commit and get a new report.
-- **Verified seal on pass**: when the review passes (no critical/high findings, score >= 80), the app issues a signed seal.
-- **Public verification**: anyone can verify a seal at `/verify/<seal_id>` or via API. The verification checks the app's signed registry record (not just the image).
-- **Tamper-evident / non-copyable trust**: a copied PNG is not proof by itself. The seal is only trusted when its ID/token verifies against the app's signed record for a specific repo+commit. The embeddable badge is served live by the app.
+- **Free scan (no LLM / no API inference cost):** heuristic security/quality scan of a GitHub repo or PR diff. Produces a report + recommended actions. **No official seal.**
+- **Paid LLM review (ETH):** heuristic scan + LLM-assisted review (OpenAI-compatible API, including Flovia-compatible config). Requires a verified ETH payment quote. **Official seal is issued only when a paid LLM review passes.**
+- **Cost estimate:** estimates LLM cost before running. Default bundle covers **3 LLM reviews** (1 initial + 2 re-reviews after fixes).
+- **Resubmit:** rerun review on the latest commit/ref (paid bundle can be reused for reruns).
+- **Verifiable seal:** signed token/record stored by the app; verification is done against the app registry (copying the image alone is not proof).
 
-## How the seal works
+## Important limitations
 
-1. On a passing review, the app creates a seal payload (repo, commit SHA, score, timestamp, seal ID).
-2. The payload is signed with HMAC-SHA256 using `SEAL_SECRET_KEY`.
-3. The signed record is stored in SQLite. A PNG badge and a signed token are generated.
-4. Verification (`/verify/<seal_id>` or `/api/verify-token`) confirms:
-   - the seal exists in the registry,
-   - the signature is valid,
-   - the payload matches the stored record.
+- Automated review only. **No guarantees.** A passing seal is not a security guarantee.
+- The app does not intentionally store or copy your full source code. It stores review metadata/results (repo, ref/commit, findings, report, seal records).
+- For paid LLM reviews, code/diff snippets may be sent to the configured model provider. Provider data handling depends on the provider. Use private/trusted providers when possible.
 
-Because verification is tied to the app's signed registry record and the exact commit SHA, copying the image does not create a valid seal.
-
-## Stack
-
-- Python + FastAPI
-- SQLite (local file DB)
-- GitHub REST API
-- Heuristic security scanner (built-in) + optional OpenAI-compatible LLM reviewer
-
-## Setup
-
-Requires Python 3.11+ and `uv`.
+## Run locally
 
 ```bash
 cd ai-code-review
-uv sync
+uv venv
+uv pip install -r requirements.txt
+SEAL_SECRET_KEY='change-me-long-random' uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-## Run
+Open http://localhost:8000
 
-```bash
-cd ai-code-review
-export SEAL_SECRET_KEY="replace-with-a-long-random-secret"   # required for real use
-export APP_BASE_URL="http://localhost:8000"                   # public base URL for links/QR
-# optional: for private repos / higher rate limits
-export GITHUB_TOKEN="ghp_..."
-# optional: enable LLM-assisted review (OpenAI-compatible)
-export LLM_API_KEY="..."
-export LLM_API_BASE="https://api.openai.com/v1"
-export LLM_MODEL="gpt-4o-mini"
+## Environment variables
 
-uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
-```
+### Core
+- `SEAL_SECRET_KEY` (required): secret used to sign seal tokens. Keep stable.
+- `APP_BASE_URL` (required for deploy): public base URL, e.g. `https://your-app.onrender.com`
+- `GITHUB_TOKEN` (optional): improves GitHub API rate limits / private repo access.
 
-Open http://localhost:8000.
+### LLM (paid LLM review)
+The app calls an OpenAI-compatible `POST /chat/completions` endpoint.
 
-## API
+- `FLOVIA_API_KEY` or `LLM_API_KEY`: API key
+- `FLOVIA_API_BASE` or `LLM_API_BASE`: base URL (default `https://api.openai.com/v1`)
+- `FLOVIA_MODEL` or `LLM_MODEL`: model name (default `gpt-4o-mini`)
 
-- `POST /review` (form: `repo_url`, `pr_number?`, `ref?`) - create/run review
-- `POST /reviews/{review_id}/rerun` - resubmit/re-run review
-- `GET /reviews/{review_id}` - review page
-- `GET /reviews/{review_id}/report.md` - download report
-- `GET /seal/{seal_id}/download` - download seal PNG
-- `GET /seal/{seal_id}/token` - get signed seal token
-- `GET /verify/{seal_id}` - public verification page
-- `GET /api/verify/{seal_id}` - verification JSON
-- `POST /api/verify-token` (form: `token`) - verify signed token
-- `GET /embed/{seal_id}.svg` - embeddable live-status badge
+Cost/quote tuning:
+- `LLM_INPUT_COST_PER_1M` (default `0.15`)
+- `LLM_OUTPUT_COST_PER_1M` (default `0.60`)
+- `LLM_ESTIMATED_OUTPUT_TOKENS` (default `1200`)
+- `LLM_SERVICE_MARKUP_PERCENT` (default `30`)
+- `LLM_MIN_CHARGE_USD` (default `0.99`)
+- `LLM_BUNDLE_REVIEWS` (default `3`, includes 1 initial + 2 re-reviews)
 
-## Notes / limits
+### ETH payments (EVM, default Base)
+- `PAYMENT_RECEIVER_ADDRESS`: your EVM wallet address (e.g. `0x...`)
+- `ETH_RPC_URL` (default `https://mainnet.base.org`): RPC used to verify txs (use your own provider for reliability)
+- `ETH_CHAIN_ID` (default `8453`, Base mainnet)
+- `ETH_CHAIN_NAME` (default `Base`)
+- `ETHERSCAN_TX_BASE` (default `https://basescan.org/tx/`)
+- `PAYMENT_FLAT_FEE_USD` (default `0.25`)
+- `PAYMENT_FEE_PERCENT` (default `2`)
+- `QUOTE_TTL_SECONDS` (default `900`)
 
-- The scanner uses GitHub-provided patches/files; very large/binary files may not include patch text and are flagged for manual review.
-- Automated review reduces risk but **does not guarantee** absence of vulnerabilities.
-- Seals are bound to a **specific commit SHA**. New commits require a new review.
-- For production: set a strong `SEAL_SECRET_KEY`, use HTTPS, put behind auth/rate limits as needed, and use a persistent database.
+### Owner/testing bypass (optional)
+- `BILLING_ACCESS_TOKEN`: if set, allows token-based LLM runs (owner/testing bypass)
+- `ALLOW_UNPAID_LLM_REVIEWS=true`: disables payment/token gate for LLM runs (**testing only**)
+
+## How to input your Flovia API
+
+1. In Flovia, get your API key and the OpenAI-compatible API base URL for the model endpoint you want to use.
+2. In Render (or your host) set env vars:
+   - `FLOVIA_API_KEY=...`
+   - `FLOVIA_API_BASE=...` (the OpenAI-compatible base URL; the app will call `${FLOVIA_API_BASE}/chat/completions`)
+   - `FLOVIA_MODEL=...` (model name supported by that endpoint)
+3. Redeploy. The app will use Flovia for **Paid LLM review** runs.
+
+If you're unsure of the exact base URL/model name, use the values shown in your Flovia API/console docs for the OpenAI-compatible chat completions endpoint.
+
+## ETH payments (recommended: Base)
+
+The app is configured for **Base (ETH on L2)** by default to keep gas fees low. For Base:
+- `PAYMENT_RECEIVER_ADDRESS=0x3b8a81fc38ecc1585996ef062c5984555fed930d` (or your own)
+- `ETH_CHAIN_ID=8453`
+- `ETH_RPC_URL=https://mainnet.base.org` (or your own RPC)
+- `ETH_CHAIN_NAME=Base`
+
+Users connect an EVM wallet, the app quotes an exact ETH amount (USD estimate + fees), the wallet sends ETH to the receiver, the server verifies the tx on-chain, then the paid LLM review runs.
+
+## Deploy (Render)
+
+This repo includes `render.yaml`. On Render:
+1. Create a new Blueprint/Web Service from the repo.
+2. Set env vars (at minimum `SEAL_SECRET_KEY`, `APP_BASE_URL`).
+3. For paid LLM reviews, set Flovia + payment env vars.
+4. Deploy.
+
+**Note:** Render free tier disk is ephemeral; SQLite data (reviews/seals/quotes) can be lost on restart/redeploy. For real paid/verifiable operation, use persistent storage (managed Postgres or persistent disk).
+
+## API/endpoints (main)
+
+- `GET /` UI
+- `POST /estimate` estimate LLM bundle cost
+- `POST /quote` create ETH payment quote
+- `POST /pay/confirm` confirm tx and mark quote paid
+- `POST /review` create review (`mode=free|llm`)
+- `POST /reviews/{id}/rerun` rerun review
+- `GET /reviews/{id}` review detail
+- `GET /reviews/{id}/report.md` report download
+- `GET /verify/{seal_id}` verify seal page
+- `GET /api/verify/{seal_id}` verify seal API

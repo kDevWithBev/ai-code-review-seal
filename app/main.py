@@ -18,6 +18,7 @@ from .config import (
     LLM_BUNDLE_REVIEWS,
     PAYMENT_RECEIVER_ADDRESS,
     ETH_CHAIN_ID,
+    ETH_CHAIN_NAME,
 )
 from .db import db, init_db
 from .github_client import (
@@ -262,6 +263,7 @@ async def index(request: Request):
         "payments_configured": _payments_configured(),
         "payment_receiver": PAYMENT_RECEIVER_ADDRESS,
         "eth_chain_id": ETH_CHAIN_ID,
+        "eth_chain_name": ETH_CHAIN_NAME,
         "bundle_reviews": LLM_BUNDLE_REVIEWS,
     })
 
@@ -387,6 +389,7 @@ async def create_quote(
             "payment": {
                 "receiver": quote["receiver"],
                 "chain_id": quote["chain_id"],
+                "chain_name": quote.get("chain_name", ETH_CHAIN_NAME),
                 "amount_wei": str(quote["amount_wei"]),
                 "amount_eth": quote["amount_eth_str"],
                 "eth_usd": quote["eth_usd"],

@@ -8,6 +8,7 @@ import httpx
 from .config import (
     ETH_RPC_URL,
     ETH_CHAIN_ID,
+    ETH_CHAIN_NAME,
     PAYMENT_RECEIVER_ADDRESS,
     PAYMENT_FLAT_FEE_USD,
     PAYMENT_FEE_PERCENT,
@@ -82,6 +83,7 @@ async def build_quote(usd_subtotal: float) -> Dict[str, Any]:
     return {
         "receiver": normalize_address(PAYMENT_RECEIVER_ADDRESS),
         "chain_id": ETH_CHAIN_ID,
+        "chain_name": ETH_CHAIN_NAME,
         "eth_usd": eth_usd,
         "eth_amount": eth_amount,
         "amount_wei": str(wei_unique),
