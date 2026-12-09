@@ -177,6 +177,7 @@ const payBtn = document.getElementById('pay-btn');
 const submitBtn = document.getElementById('submit-btn');
 const quoteField = document.getElementById('payment_quote_id');
 const walletStatus = document.getElementById('wallet-status');
+const connectBtn = document.getElementById('connect-wallet');
 const payResult = document.getElementById('pay-result');
 const PAYMENTS_ENABLED = {{ 'true' if payments_configured else 'false' }};
 const CHAIN_ID = {{ eth_chain_id }};
@@ -236,33 +237,82 @@ modeRadios.forEach(r => r.addEventListener('change', syncMode));
 restoreFormState();
 syncMode();
 
+function shortAddr(a){ return a ? (a.slice(0,6) + '...' + a.slice(-4)) : ''; }
+function setWalletUI(account){
+  connectedAccount = account || null;
+  if(connectedAccount){
+    walletStatus.textContent = 'Connected: ' + connectedAccount;
+    connectBtn.textContent = 'Disconnect wallet';
+    connectBtn.classList.remove('primary');
+  } else {
+    walletStatus.textContent = 'Not connected';
+    connectBtn.textContent = 'Connect wallet';
+  }
+  saveFormState();
+}
+
 async function connectWallet(e){
   if(e && e.preventDefault) e.preventDefault();
   if(!window.ethereum){ alert('No EVM wallet found. Install MetaMask or a compatible wallet.'); return null; }
   try {
     const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
-    connectedAccount = accounts && accounts[0] ? accounts[0] : null;
-    walletStatus.textContent = connectedAccount ? ('Connected: ' + connectedAccount) : 'Not connected';
-    saveFormState();
+    setWalletUI(accounts && accounts[0] ? accounts[0] : null);
     return connectedAccount;
   } catch(err) {
     walletStatus.textContent = 'Wallet connect failed: ' + (err && err.message ? err.message : err);
     return null;
   }
 }
-document.getElementById('connect-wallet').addEventListener('click', connectWallet);
+
+async function disconnectWallet(e){
+  if(e && e.preventDefault) e.preventDefault();
+  // EVM wallets don't provide a standard programmatic disconnect; clear local app state.
+  // If wallet supports permissions revoke, try it (MetaMask supports wallet_revokePermissions).
+  try {
+    if(window.ethereum && window.ethereum.request){
+      await window.ethereum.request({ method: 'wallet_revokePermissions', params: [{ eth_accounts: {} }] });
+    }
+  } catch(err) {
+    // ignore; we'll still clear local state
+  }
+  connectedAccount = null;
+  setWalletUI(null);
+  walletStatus.textContent = 'Disconnected (wallet may still show this site as connected; you can also disconnect in your wallet).';
+}
+
+async function handleWalletButton(e){
+  if(e && e.preventDefault) e.preventDefault();
+  if(connectedAccount) return disconnectWallet(e);
+  return connectWallet(e);
+}
+connectBtn.addEventListener('click', handleWalletButton);
+
+async function refreshWalletConnection(){
+  if(!window.ethereum || !window.ethereum.request) return;
+  try {
+    const accounts = await window.ethereum.request({ method: 'eth_accounts' });
+    if(accounts && accounts[0]) setWalletUI(accounts[0]);
+  } catch(e) {}
+}
 
 // Handle wallet account/chain changes without wiping the form
 if(window.ethereum && window.ethereum.on){
   window.ethereum.on('accountsChanged', (accounts) => {
-    connectedAccount = accounts && accounts[0] ? accounts[0] : null;
-    walletStatus.textContent = connectedAccount ? ('Connected: ' + connectedAccount) : 'Not connected';
+    const acct = accounts && accounts[0] ? accounts[0] : null;
+    setWalletUI(acct);
+    if(!acct) walletStatus.textContent = 'Not connected';
   });
   window.ethereum.on('chainChanged', () => {
     // Avoid full reload that clears the form; just update status
-    walletStatus.textContent = connectedAccount ? ('Connected: ' + connectedAccount + ' (chain changed)') : 'Chain changed. Reconnect wallet.';
+    if(connectedAccount){
+      walletStatus.textContent = 'Connected: ' + connectedAccount + ' (chain changed)';
+    } else {
+      walletStatus.textContent = 'Chain changed. Reconnect wallet.';
+    }
   });
 }
+
+refreshWalletConnection();
 
 function formVals(){
   return {
