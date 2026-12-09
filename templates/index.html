@@ -65,21 +65,34 @@
             <label class="plan-option">
               <input type="radio" name="mode" value="llm" />
               <div>
-                <div class="plan-title">Paid LLM review <span class="tag paid">Official seal eligible</span></div>
-                <div class="muted small">Deeper AI-assisted review (heuristic + LLM). Includes cost estimate before/with run. <strong>Official verifiable seal issued only when this review passes.</strong></div>
+                <div class="plan-title">Paid LLM review (ETH) <span class="tag paid">Official seal eligible</span></div>
+                <div class="muted small">Deeper AI-assisted review (heuristic + LLM via configured API/Flovia). Pay with an EVM wallet. The quote includes <strong>{{ bundle_reviews }} reviews total</strong> (initial + re-reviews after fixes). <strong>Official verifiable seal issued only when a paid LLM review passes.</strong></div>
               </div>
             </label>
           </div>
 
-          <label id="billing-wrap" style="display:none">Billing token (required for paid LLM review)
-            <input type="text" name="billing_token" id="billing_token" placeholder="Enter billing token" />
-          </label>
+          <div id="llm-pay-wrap" class="pay-box" style="display:none">
+            <div class="pay-row">
+              <div>
+                <div class="plan-title">Wallet (EVM)</div>
+                <div class="muted small" id="wallet-status">Not connected</div>
+              </div>
+              <button type="button" class="btn" id="connect-wallet">Connect wallet</button>
+            </div>
+            <div class="muted small">Payment is sent as ETH to the app's configured receiver. You’ll sign the transaction in your wallet. We never ask for private keys/seed phrases.</div>
+            <label style="margin-top:10px">Owner billing token (optional, for server owner testing)
+              <input type="text" name="billing_token" id="billing_token" placeholder="Only needed if server allows token-based LLM runs" />
+            </label>
+            <input type="hidden" name="payment_quote_id" id="payment_quote_id" />
+          </div>
 
           <div class="actions">
             <button type="button" class="btn" id="estimate-btn">Estimate LLM cost</button>
+            <button type="button" class="btn" id="pay-btn" style="display:none">Pay with ETH</button>
             <button type="submit" class="btn primary" id="submit-btn">Run review</button>
           </div>
           <div id="estimate-result" class="estimate" style="display:none"></div>
+          <div id="pay-result" class="estimate" style="display:none"></div>
 
           <div class="consent-box">
             <label class="consent">
@@ -159,36 +172,123 @@ function goVerify(e){
 }
 
 const modeRadios = document.querySelectorAll('input[name="mode"]');
-const billingWrap = document.getElementById('billing-wrap');
+const llmPayWrap = document.getElementById('llm-pay-wrap');
+const payBtn = document.getElementById('pay-btn');
+const submitBtn = document.getElementById('submit-btn');
+const quoteField = document.getElementById('payment_quote_id');
+const walletStatus = document.getElementById('wallet-status');
+const payResult = document.getElementById('pay-result');
+const PAYMENTS_ENABLED = {{ 'true' if payments_configured else 'false' }};
+const CHAIN_ID = {{ eth_chain_id }};
+let connectedAccount = null;
+
 function syncMode(){
   const mode = document.querySelector('input[name="mode"]:checked').value;
-  billingWrap.style.display = (mode === 'llm' && {{ 'true' if llm_paid_mode else 'false' }}) ? 'flex' : 'none';
+  const isLlm = mode === 'llm';
+  llmPayWrap.style.display = isLlm ? 'block' : 'none';
+  payBtn.style.display = isLlm ? 'inline-flex' : 'none';
+  submitBtn.textContent = isLlm ? 'Run paid LLM review' : 'Run review';
 }
 modeRadios.forEach(r => r.addEventListener('change', syncMode));
 syncMode();
 
+async function connectWallet(){
+  if(!window.ethereum){ alert('No EVM wallet found. Install MetaMask or a compatible wallet.'); return; }
+  const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+  connectedAccount = accounts && accounts[0] ? accounts[0] : null;
+  walletStatus.textContent = connectedAccount ? ('Connected: ' + connectedAccount) : 'Not connected';
+  return connectedAccount;
+}
+document.getElementById('connect-wallet').addEventListener('click', async () => {
+  try { await connectWallet(); } catch(e){ walletStatus.textContent = 'Wallet connect failed: ' + (e.message || e); }
+});
+
+function formVals(){
+  return {
+    repo_url: document.getElementById('repo_url').value.trim(),
+    pr_number: document.getElementById('pr_number').value.trim(),
+    ref: document.getElementById('ref').value.trim()
+  };
+}
+
 document.getElementById('estimate-btn').addEventListener('click', async () => {
-  const repo = document.getElementById('repo_url').value.trim();
-  const pr = document.getElementById('pr_number').value.trim();
-  const ref = document.getElementById('ref').value.trim();
+  const v = formVals();
   const out = document.getElementById('estimate-result');
-  if(!repo){ out.style.display='block'; out.textContent='Enter a GitHub repo or PR URL first.'; return; }
+  if(!v.repo_url){ out.style.display='block'; out.textContent='Enter a GitHub repo or PR URL first.'; return; }
   out.style.display='block';
   out.textContent='Estimating cost...';
-  const body = new URLSearchParams({repo_url: repo, pr_number: pr, ref: ref});
+  const body = new URLSearchParams(v);
   try{
     const res = await fetch('/estimate', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body});
     const data = await res.json();
     if(!res.ok){ out.textContent = 'Estimate failed: ' + (data.detail || JSON.stringify(data)); return; }
-    out.innerHTML = '<strong>Estimated LLM review cost:</strong> $' + data.estimated_total_usd + ' USD' +
+    out.innerHTML = '<strong>Estimated LLM bundle cost:</strong> $' + data.total_usd + ' USD' +
       '<div class="muted small" style="margin-top:6px">' +
+      'Bundle: ' + data.bundle_reviews + ' LLM reviews (initial + ' + Math.max(0, (data.bundle_reviews||1)-1) + ' re-reviews).<br/>' +
       'Model: ' + data.model + ' · Files in context: ' + data.files_included + '/' + data.files_considered +
-      ' · Est. input tokens: ' + data.estimated_input_tokens + ' · Est. output tokens: ' + data.estimated_output_tokens +
-      ' · Est. API cost: $' + data.estimated_api_cost_usd + ' + service margin (' + data.service_markup_percent + '%)' +
+      ' · Est. tokens in/out (per review): ' + data.estimated_input_tokens + '/' + data.estimated_output_tokens +
+      '<br/>Subtotal: $' + data.subtotal_usd + ' · Fees: $' + data.fee_usd + ' (flat $' + data.flat_fee_usd + ' + ' + data.fee_percent + '%)' +
       '<br/>Commit: ' + (data.commit || '').slice(0,12) + ' · ' + (data.note || '') +
       '</div>';
   }catch(err){
     out.textContent = 'Estimate failed: ' + err;
+  }
+});
+
+payBtn.addEventListener('click', async () => {
+  const v = formVals();
+  if(!PAYMENTS_ENABLED){ payResult.style.display='block'; payResult.textContent='ETH payments are not configured on this server.'; return; }
+  if(!v.repo_url){ payResult.style.display='block'; payResult.textContent='Enter a GitHub repo or PR URL first.'; return; }
+  try{
+    if(!connectedAccount) await connectWallet();
+    if(!connectedAccount){ return; }
+    payResult.style.display='block';
+    payResult.textContent='Creating quote...';
+    const body = new URLSearchParams({...v, wallet_address: connectedAccount});
+    const qres = await fetch('/quote', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body});
+    const quote = await qres.json();
+    if(!qres.ok){ payResult.textContent = 'Quote failed: ' + (quote.detail || JSON.stringify(quote)); return; }
+    payResult.innerHTML = 'Quote created. Bundle: ' + quote.bundle_reviews + ' reviews. Total: $' + quote.total_usd + ' USD (~' + quote.payment.amount_eth + ' ETH).<br/>Requesting wallet transaction...';
+
+    // ensure chain
+    const chainHex = '0x' + CHAIN_ID.toString(16);
+    try {
+      const current = await window.ethereum.request({ method: 'eth_chainId' });
+      if(current !== chainHex){
+        await window.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: chainHex }] });
+      }
+    } catch(chainErr){
+      payResult.textContent = 'Please switch your wallet to the required chain (chainId ' + CHAIN_ID + ') and try again.';
+      return;
+    }
+
+    const txHash = await window.ethereum.request({
+      method: 'eth_sendTransaction',
+      params: [{
+        from: connectedAccount,
+        to: quote.payment.receiver,
+        value: '0x' + BigInt(quote.payment.amount_wei).toString(16)
+      }]
+    });
+    payResult.innerHTML = 'Transaction sent: <span class="mono">' + txHash + '</span><br/>Confirming on server...';
+
+    const cres = await fetch('/pay/confirm', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body: new URLSearchParams({quote_id: quote.quote_id, tx_hash: txHash, wallet_address: connectedAccount})});
+    const conf = await cres.json();
+    if(!cres.ok){ payResult.textContent = 'Payment confirmation failed: ' + (conf.detail || JSON.stringify(conf)) + ' (tx: ' + txHash + ')'; return; }
+    quoteField.value = quote.quote_id;
+    payResult.innerHTML = '<strong>Payment confirmed.</strong> Quote <span class="mono">' + quote.quote_id + '</span> is paid. Bundle reviews remaining: ' + conf.bundle_remaining + '.<br/>Now click "Run paid LLM review".';
+  }catch(err){
+    payResult.textContent = 'Payment failed: ' + (err && err.message ? err.message : err);
+  }
+});
+
+// Prevent accidental unpaid submission in LLM mode when payments are configured
+document.getElementById('review-form').addEventListener('submit', (e) => {
+  const mode = document.querySelector('input[name="mode"]:checked').value;
+  if(mode === 'llm' && PAYMENTS_ENABLED && !quoteField.value && !document.getElementById('billing_token').value.trim()){
+    e.preventDefault();
+    payResult.style.display='block';
+    payResult.textContent = 'For paid LLM review, complete ETH payment first (or provide an owner billing token).';
   }
 });
 </script>

@@ -49,6 +49,7 @@
         <a class="btn" href="/reviews/{{ review.id }}/report.md" download>Download report (.md)</a>
         <form method="post" action="/reviews/{{ review.id }}/rerun" style="display:inline">
           <input type="hidden" name="mode" value="{{ review.mode or 'free' }}" />
+          {% if review.payment_quote_id %}<input type="hidden" name="payment_quote_id" value="{{ review.payment_quote_id }}" />{% endif %}
           <button type="submit" class="btn primary">Resubmit / Re-run review</button>
         </form>
         {% if seal %}
@@ -91,12 +92,15 @@
 
         {% if cost_estimate %}
         <div class="divider"></div>
-        <h3>LLM cost estimate</h3>
-        <p class="muted small">Model: <span class="mono">{{ cost_estimate.model }}</span><br/>
+        <h3>LLM cost / payment</h3>
+        <p class="muted small">
+        Model: <span class="mono">{{ cost_estimate.model }}</span><br/>
         Files in context: {{ cost_estimate.files_included }} / {{ cost_estimate.files_considered }}<br/>
-        Est. input/output tokens: {{ cost_estimate.estimated_input_tokens }} / {{ cost_estimate.estimated_output_tokens }}<br/>
-        Est. API cost: ${{ cost_estimate.estimated_api_cost_usd }} + margin ({{ cost_estimate.service_markup_percent }}%)<br/>
-        <strong>Estimated total: ${{ cost_estimate.estimated_total_usd }} USD</strong></p>
+        Est. tokens in/out (per review): {{ cost_estimate.estimated_input_tokens }} / {{ cost_estimate.estimated_output_tokens }}<br/>
+        {% if cost_estimate.bundle_reviews %}Bundle: {{ cost_estimate.bundle_reviews }} LLM reviews (initial + re-reviews).<br/>{% endif %}
+        <strong>Estimated total: ${{ cost_estimate.estimated_total_usd or cost_estimate.total_usd }} USD</strong>
+        {% if quote %}<br/>Payment: <span class="mono">{{ quote.status }}</span> · wallet <span class="mono">{{ quote.wallet_address[:10] }}...</span> · bundle remaining: {{ quote.bundle_remaining }}/{{ quote.bundle_total }}{% if quote.tx_hash %} · tx <span class="mono">{{ quote.tx_hash[:14] }}...</span>{% endif %}{% endif %}
+        </p>
         {% endif %}
       </div>
 

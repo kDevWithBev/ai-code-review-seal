@@ -15,6 +15,9 @@ from .config import (
     LLM_API_KEY,
     ALLOW_UNPAID_LLM_REVIEWS,
     BILLING_ACCESS_TOKEN,
+    LLM_BUNDLE_REVIEWS,
+    PAYMENT_RECEIVER_ADDRESS,
+    ETH_CHAIN_ID,
 )
 from .db import db, init_db
 from .github_client import (
@@ -27,6 +30,7 @@ from .github_client import (
 )
 from .reporting import build_report_md
 from .reviewer import estimate_llm_cost, heuristic_review, llm_review, merge_reviews
+from .payments import PaymentError, build_quote, normalize_address, verify_eth_payment
 from .seal import (
     decode_seal_token,
     make_payload,
@@ -111,6 +115,29 @@ def _llm_available() -> bool:
     return bool(LLM_API_KEY)
 
 
+def _payments_configured() -> bool:
+    return bool(PAYMENT_RECEIVER_ADDRESS)
+
+
+def _get_quote(quote_id: str) -> Optional[Dict[str, Any]]:
+    with db() as conn:
+        row = conn.execute("SELECT * FROM payment_quotes WHERE id = ?", (quote_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def _mark_quote_used(quote_id: str, review_id: str):
+    with db() as conn:
+        row = conn.execute("SELECT bundle_remaining FROM payment_quotes WHERE id=?", (quote_id,)).fetchone()
+        if not row:
+            return
+        remaining = int(row["bundle_remaining"] or 0) - 1
+        status = "used" if remaining <= 0 else "paid"
+        conn.execute(
+            "UPDATE payment_quotes SET bundle_remaining=?, status=?, used_review_id=? WHERE id=?",
+            (max(0, remaining), status, review_id, quote_id),
+        )
+
+
 async def _run_review(
     owner: str,
     repo: str,
@@ -119,34 +146,64 @@ async def _run_review(
     parent_review_id: Optional[str] = None,
     mode: str = "free",
     billing_token: Optional[str] = None,
+    payment_quote_id: Optional[str] = None,
+    payer_wallet: Optional[str] = None,
+    payment_tx_hash: Optional[str] = None,
 ) -> str:
     mode = "llm" if mode == "llm" else "free"
+    quote = None
     if mode == "llm":
         if not _llm_available():
-            raise GitHubError("LLM review is not configured on this server (missing LLM_API_KEY).")
-        if not _llm_allowed(billing_token):
-            raise GitHubError("LLM review is a paid service. A valid billing token is required (or enable ALLOW_UNPAID_LLM_REVIEWS for testing).")
+            raise GitHubError("LLM review is not configured on this server (missing LLM_API_KEY / FLOVIA_API_KEY).")
+        if payment_quote_id:
+            quote = _get_quote(payment_quote_id)
+            if not quote:
+                raise GitHubError("Payment quote not found. Please estimate and pay again.")
+            if quote.get("status") not in ("paid", "quoted"):
+                raise GitHubError(f"Payment quote is not usable (status: {quote.get('status')}).")
+            if int(quote.get("bundle_remaining") or 0) <= 0:
+                raise GitHubError("This paid review bundle has no remaining reviews. Please purchase a new bundle.")
+            if quote.get("expires_at") and int(quote["expires_at"]) < int(datetime.now(timezone.utc).timestamp()):
+                if quote.get("status") != "paid":
+                    raise GitHubError("Payment quote expired. Please estimate again.")
+            if quote.get("repo_owner") != owner or quote.get("repo_name") != repo:
+                raise GitHubError("Payment quote does not match this repository.")
+            if (quote.get("pr_number") or None) != (pr_number or None):
+                raise GitHubError("Payment quote does not match this PR.")
+        elif not _llm_allowed(billing_token):
+            raise GitHubError("Paid LLM review requires a verified ETH payment (or an owner billing token).")
 
     review_id = "rev_" + uuid.uuid4().hex[:12]
     created = now_iso()
 
     head_sha, resolved_ref, files = await _resolve_target(owner, repo, pr_number, ref)
 
-    # cost estimate (for LLM mode we store it)
-    cost_estimate = estimate_llm_cost(files) if mode == "llm" else None
+    cost_estimate = None
+    if mode == "llm":
+        cost_estimate = estimate_llm_cost(files)
+        cost_estimate["bundle_reviews"] = LLM_BUNDLE_REVIEWS
+        cost_estimate["bundle_note"] = f"Quote covers {LLM_BUNDLE_REVIEWS} LLM reviews total (initial + re-reviews after fixes)."
+        if quote and quote.get("estimate_json"):
+            try:
+                paid_est = json.loads(quote["estimate_json"])
+                paid_est["paid_quote_id"] = quote["id"]
+                paid_est["paid_tx_hash"] = quote.get("tx_hash")
+                paid_est["bundle_remaining_before_this_run"] = quote.get("bundle_remaining")
+                cost_estimate = paid_est
+            except Exception:
+                pass
 
     with db() as conn:
         conn.execute(
-            """INSERT INTO reviews (id, created_at, updated_at, repo_url, repo_owner, repo_name, pr_number, ref, head_sha, status, passed, score, summary, report_md, parent_review_id, mode, seal_eligible, cost_estimate_json)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, 0, '', '', ?, ?, 0, ?)""",
-            (review_id, created, created, f"https://github.com/{owner}/{repo}", owner, repo, pr_number, resolved_ref, head_sha, parent_review_id, mode, json.dumps(cost_estimate) if cost_estimate else None),
+            """INSERT INTO reviews (id, created_at, updated_at, repo_url, repo_owner, repo_name, pr_number, ref, head_sha, status, passed, score, summary, report_md, parent_review_id, mode, seal_eligible, cost_estimate_json, payment_quote_id, payment_tx_hash, payer_wallet)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, 0, '', '', ?, ?, 0, ?, ?, ?, ?)""",
+            (review_id, created, created, f"https://github.com/{owner}/{repo}", owner, repo, pr_number, resolved_ref, head_sha, parent_review_id, mode, json.dumps(cost_estimate) if cost_estimate else None, payment_quote_id, payment_tx_hash or (quote.get("tx_hash") if quote else None), payer_wallet or (quote.get("wallet_address") if quote else None)),
         )
 
     heur = heuristic_review(files)
     llm = await llm_review(files, heur) if mode == "llm" else None
     result = merge_reviews(heur, llm)
 
-    # official seal policy: only LLM reviews are eligible
     seal_eligible = 1 if mode == "llm" else 0
     passed = bool(result["passed"])
 
@@ -182,68 +239,13 @@ async def _run_review(
                 (review_id, f.get("severity", "info"), f.get("category", "general"), f.get("file"), f.get("line"), f.get("message", ""), f.get("recommendation", "")),
             )
 
-    # issue official seal only for passing LLM reviews
+    if mode == "llm" and quote:
+        _mark_quote_used(quote["id"], review_id)
+
     if passed and seal_eligible:
         _issue_seal(review_id)
 
     return review_id
-
-
-def _issue_seal(review_id: str) -> Optional[Dict[str, Any]]:
-    review = _get_review(review_id)
-    if not review.get("passed"):
-        return None
-    if not review.get("seal_eligible"):
-        return None
-    existing = _get_seal_for_review(review_id)
-    if existing:
-        return existing
-
-    seal_id = new_seal_id()
-    repo_full = f"{review['repo_owner']}/{review['repo_name']}"
-    payload = make_payload(
-        seal_id=seal_id,
-        review_id=review_id,
-        repo_full_name=repo_full,
-        head_sha=review.get("head_sha") or "",
-        score=int(review.get("score") or 0),
-    )
-    payload["mode"] = review.get("mode", "llm")
-    payload["seal_type"] = "official_llm"
-    signature = sign_payload(payload)
-    token = make_seal_token(seal_id, payload, signature)
-    img_path = render_seal_image(
-        seal_id=seal_id,
-        repo_full_name=repo_full,
-        head_sha=review.get("head_sha") or "",
-        score=int(review.get("score") or 0),
-        issued_at=payload["issued_at"],
-        subtitle="Official AI Code Review — LLM Security Review",
-    )
-
-    with db() as conn:
-        conn.execute(
-            """INSERT INTO seals (id, review_id, created_at, repo_full_name, head_sha, score, status, payload_json, signature, seal_token, image_path)
-               VALUES (?, ?, ?, ?, ?, ?, 'valid', ?, ?, ?, ?)""",
-            (seal_id, review_id, payload["issued_at"], repo_full, review.get("head_sha") or "", int(review.get("score") or 0),
-             json.dumps(payload, separators=(",", ":"), sort_keys=True), signature, token, str(img_path)),
-        )
-        conn.execute("UPDATE reviews SET seal_id=? WHERE id=?", (seal_id, review_id))
-        row = conn.execute("SELECT * FROM reviews WHERE id=?", (review_id,)).fetchone()
-        findings = conn.execute("SELECT * FROM findings WHERE review_id=? ORDER BY id", (review_id,)).fetchall()
-    review2 = dict(row)
-    # parse cost estimate for report
-    if review2.get("cost_estimate_json"):
-        try:
-            review2["cost_estimate"] = json.loads(review2["cost_estimate_json"])
-        except Exception:
-            pass
-    report_md = build_report_md(review2, [dict(f) for f in findings])
-    report_path = REPORTS_DIR / f"{review_id}.md"
-    report_path.write_text(report_md, encoding="utf-8")
-    with db() as conn:
-        conn.execute("UPDATE reviews SET report_md=?, report_path=? WHERE id=?", (report_md, str(report_path), review_id))
-    return _get_seal(seal_id)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -257,6 +259,10 @@ async def index(request: Request):
         "app_base_url": APP_BASE_URL,
         "llm_available": _llm_available(),
         "llm_paid_mode": not ALLOW_UNPAID_LLM_REVIEWS,
+        "payments_configured": _payments_configured(),
+        "payment_receiver": PAYMENT_RECEIVER_ADDRESS,
+        "eth_chain_id": ETH_CHAIN_ID,
+        "bundle_reviews": LLM_BUNDLE_REVIEWS,
     })
 
 
@@ -267,13 +273,14 @@ async def create_review(
     ref: Optional[str] = Form(None),
     mode: str = Form("free"),
     billing_token: Optional[str] = Form(None),
+    payment_quote_id: Optional[str] = Form(None),
 ):
     pr_num = int(pr_number) if pr_number and str(pr_number).strip().isdigit() else None
     ref_val = ref.strip() if ref and ref.strip() else None
     try:
         owner, repo, pr_from_url = parse_github_input(repo_url, pr_num)
         pr_final = pr_from_url or pr_num
-        review_id = await _run_review(owner, repo, pr_final, ref_val, None, mode=mode, billing_token=billing_token)
+        review_id = await _run_review(owner, repo, pr_final, ref_val, None, mode=mode, billing_token=billing_token, payment_quote_id=payment_quote_id)
     except GitHubError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -282,19 +289,52 @@ async def create_review(
 
 
 @app.post("/reviews/{review_id}/rerun")
-async def rerun_review(review_id: str, mode: Optional[str] = Form(None), billing_token: Optional[str] = Form(None)):
+async def rerun_review(review_id: str, mode: Optional[str] = Form(None), billing_token: Optional[str] = Form(None), payment_quote_id: Optional[str] = Form(None)):
     review = _get_review(review_id)
     use_mode = mode or review.get("mode") or "free"
+    # allow reuse of original payment bundle for reruns
+    pqid = payment_quote_id or review.get("payment_quote_id")
     try:
         new_id = await _run_review(
             review["repo_owner"], review["repo_name"], review.get("pr_number"), review.get("ref"),
-            parent_review_id=review_id, mode=use_mode, billing_token=billing_token,
+            parent_review_id=review_id, mode=use_mode, billing_token=billing_token, payment_quote_id=pqid,
+            payer_wallet=review.get("payer_wallet"), payment_tx_hash=review.get("payment_tx_hash"),
         )
     except GitHubError as e:
         raise HTTPException(status_code=400, detail=str(e))
     with db() as conn:
         conn.execute("UPDATE reviews SET status='resubmitted', updated_at=? WHERE id=?", (now_iso(), review_id))
     return RedirectResponse(url=f"/reviews/{new_id}", status_code=303)
+
+
+def _estimate_payload(owner, repo, pr_number, ref, head_sha, files):
+    single = estimate_llm_cost(files)
+    bundle_reviews = LLM_BUNDLE_REVIEWS
+    subtotal = round(single["estimated_total_usd"] * bundle_reviews, 6)
+    from .payments import apply_fees
+    priced = apply_fees(subtotal)
+    return {
+        "repo": f"{owner}/{repo}",
+        "ref": ref,
+        "commit": head_sha,
+        "pr_number": pr_number,
+        "single_review": single,
+        "bundle_reviews": bundle_reviews,
+        "bundle_note": f"Includes {bundle_reviews} LLM reviews total (1 initial + {max(0, bundle_reviews-1)} re-reviews after fixes).",
+        "subtotal_usd": priced["subtotal_usd"],
+        "fee_usd": priced["fee_usd"],
+        "total_usd": priced["total_usd"],
+        "fee_percent": priced["fee_percent"],
+        "flat_fee_usd": priced["flat_fee_usd"],
+        "estimated_total_usd": priced["total_usd"],
+        "model": single.get("model"),
+        "files_included": single.get("files_included"),
+        "files_considered": single.get("files_considered"),
+        "estimated_input_tokens": single.get("estimated_input_tokens"),
+        "estimated_output_tokens": single.get("estimated_output_tokens"),
+        "estimated_api_cost_usd": round(single.get("estimated_api_cost_usd", 0) * bundle_reviews, 6),
+        "note": single.get("note"),
+    }
 
 
 @app.post("/estimate")
@@ -309,13 +349,87 @@ async def estimate(
         owner, repo, pr_from_url = parse_github_input(repo_url, pr_num)
         pr_final = pr_from_url or pr_num
         head_sha, resolved_ref, files = await _resolve_target(owner, repo, pr_final, ref_val)
-        est = estimate_llm_cost(files)
-        est["repo"] = f"{owner}/{repo}"
-        est["ref"] = resolved_ref
-        est["commit"] = head_sha
-        est["pr_number"] = pr_final
-        return est
+        return _estimate_payload(owner, repo, pr_final, resolved_ref, head_sha, files)
     except GitHubError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/quote")
+async def create_quote(
+    repo_url: str = Form(...),
+    pr_number: Optional[str] = Form(None),
+    ref: Optional[str] = Form(None),
+    wallet_address: str = Form(...),
+):
+    if not _payments_configured():
+        raise HTTPException(status_code=400, detail="ETH payments are not configured on this server (missing PAYMENT_RECEIVER_ADDRESS).")
+    pr_num = int(pr_number) if pr_number and str(pr_number).strip().isdigit() else None
+    ref_val = ref.strip() if ref and ref.strip() else None
+    try:
+        wallet = normalize_address(wallet_address)
+        owner, repo, pr_from_url = parse_github_input(repo_url, pr_num)
+        pr_final = pr_from_url or pr_num
+        head_sha, resolved_ref, files = await _resolve_target(owner, repo, pr_final, ref_val)
+        est = _estimate_payload(owner, repo, pr_final, resolved_ref, head_sha, files)
+        quote = await build_quote(float(est["subtotal_usd"]))
+        quote_id = "q_" + uuid.uuid4().hex[:16]
+        with db() as conn:
+            conn.execute(
+                """INSERT INTO payment_quotes (id, created_at, expires_at, repo_url, repo_owner, repo_name, pr_number, ref, head_sha, wallet_address, subtotal_usd, fee_usd, total_usd, eth_usd, amount_wei, amount_eth, receiver, chain_id, estimate_json, status, bundle_total, bundle_remaining)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'quoted', ?, ?)""",
+                (quote_id, now_iso(), int(quote["expires_at"]), f"https://github.com/{owner}/{repo}", owner, repo, pr_final, resolved_ref, head_sha, wallet,
+                 quote["subtotal_usd"], quote["fee_usd"], quote["total_usd"], quote["eth_usd"], str(quote["amount_wei"]), quote["amount_eth_str"],
+                 quote["receiver"], int(quote["chain_id"]), json.dumps(est), LLM_BUNDLE_REVIEWS, LLM_BUNDLE_REVIEWS),
+            )
+        return {
+            "quote_id": quote_id,
+            **est,
+            "payment": {
+                "receiver": quote["receiver"],
+                "chain_id": quote["chain_id"],
+                "amount_wei": str(quote["amount_wei"]),
+                "amount_eth": quote["amount_eth_str"],
+                "eth_usd": quote["eth_usd"],
+                "expires_at": quote["expires_at"],
+                "wallet_address": wallet,
+            },
+        }
+    except PaymentError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except GitHubError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/pay/confirm")
+async def confirm_payment(
+    quote_id: str = Form(...),
+    tx_hash: str = Form(...),
+    wallet_address: str = Form(...),
+):
+    quote = _get_quote(quote_id)
+    if not quote:
+        raise HTTPException(status_code=404, detail="Quote not found.")
+    if quote.get("status") == "paid" and quote.get("tx_hash"):
+        return {"ok": True, "quote_id": quote_id, "status": quote["status"], "bundle_remaining": quote.get("bundle_remaining"), "tx_hash": quote.get("tx_hash")}
+    try:
+        wallet = normalize_address(wallet_address)
+        if wallet != normalize_address(quote["wallet_address"]):
+            raise PaymentError("Connected wallet does not match the quoted wallet.")
+        result = await verify_eth_payment(
+            tx_hash=tx_hash,
+            expected_to=quote["receiver"],
+            expected_wei=str(quote["amount_wei"]),
+            expected_from=wallet,
+        )
+        # ensure tx hash not reused
+        with db() as conn:
+            existing = conn.execute("SELECT id FROM payment_quotes WHERE tx_hash=? AND id!=?", (result["tx_hash"], quote_id)).fetchone()
+            if existing:
+                raise PaymentError("This transaction hash was already used for another quote.")
+            conn.execute("UPDATE payment_quotes SET status='paid', tx_hash=? WHERE id=?", (result["tx_hash"], quote_id))
+        quote2 = _get_quote(quote_id)
+        return {"ok": True, "quote_id": quote_id, "status": quote2["status"], "bundle_remaining": quote2.get("bundle_remaining"), "tx_hash": result["tx_hash"], "block_number": result["block_number"]}
+    except PaymentError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
@@ -333,6 +447,7 @@ async def review_detail(request: Request, review_id: str):
             cost_estimate = json.loads(review["cost_estimate_json"])
         except Exception:
             cost_estimate = None
+    quote = _get_quote(review["payment_quote_id"]) if review.get("payment_quote_id") else None
     return templates.TemplateResponse(request, "review.html", {
         "request": request,
         "review": review,
@@ -340,8 +455,11 @@ async def review_detail(request: Request, review_id: str):
         "seal": seal,
         "counts": counts,
         "cost_estimate": cost_estimate,
+        "quote": quote,
         "llm_available": _llm_available(),
         "llm_paid_mode": not ALLOW_UNPAID_LLM_REVIEWS,
+        "payments_configured": _payments_configured(),
+        "bundle_reviews": LLM_BUNDLE_REVIEWS,
         "app_base_url": APP_BASE_URL,
     })
 
@@ -462,25 +580,20 @@ async def seal_embed_svg(seal_id: str):
     label = "official ai review"
     status = "VERIFIED PASS" if ok else "NOT VERIFIED"
     color = "#2ea44f" if ok else "#b42318"
-    svg = f'''<svg xmlns="http://www.w3.org/2000/svg" width="260" height="34" role="img" aria-label="{label}: {status}">
-  <linearGradient id="b" x2="0" y2="100%"><stop offset="0" stop-color="#fff" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient>
-  <mask id="a"><rect width="260" height="34" rx="6" fill="#fff"/></mask>
-  <g mask="url(#a)">
-    <rect width="130" height="34" fill="#2b2b2b"/>
-    <rect x="130" width="130" height="34" fill="{color}"/>
-    <rect width="260" height="34" fill="url(#b)"/>
+    svg = f"""<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"260\" height=\"34\" role=\"img\" aria-label=\"{label}: {status}\">
+  <linearGradient id=\"b\" x2=\"0\" y2=\"100%\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\".1\"/><stop offset=\"1\" stop-opacity=\".1\"/></linearGradient>
+  <mask id=\"a\"><rect width=\"260\" height=\"34\" rx=\"6\" fill=\"#fff\"/></mask>
+  <g mask=\"url(#a)\">
+    <rect width=\"130\" height=\"34\" fill=\"#2b2b2b\"/>
+    <rect x=\"130\" width=\"130\" height=\"34\" fill=\"{color}\"/>
+    <rect width=\"260\" height=\"34\" fill=\"url(#b)\"/>
   </g>
-  <g fill="#fff" text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="12">
-    <text x="65" y="22">{label}</text>
-    <text x="195" y="22">{status}</text>
+  <g fill=\"#fff\" text-anchor=\"middle\" font-family=\"DejaVu Sans,Verdana,Geneva,sans-serif\" font-size=\"12\">
+    <text x=\"65\" y=\"22\">{label}</text>
+    <text x=\"195\" y=\"22\">{status}</text>
   </g>
-</svg>'''
+</svg>"""
     return HTMLResponse(content=svg, media_type="image/svg+xml")
-
-
-@app.get("/legal", response_class=HTMLResponse)
-async def legal(request: Request):
-    return templates.TemplateResponse(request, "legal.html", {"app_base_url": APP_BASE_URL})
 
 
 @app.get("/health")

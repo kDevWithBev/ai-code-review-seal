@@ -8,28 +8,34 @@ SEALS_DIR = DATA_DIR / "seals"
 REPORTS_DIR = DATA_DIR / "reports"
 
 # Secrets / config
-# SECRET_KEY signs seals. In production set a strong random value.
 SECRET_KEY = os.environ.get("SEAL_SECRET_KEY", "dev-insecure-change-me")
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 
-# Optional LLM (OpenAI-compatible). Used only for paid/official LLM reviews.
-LLM_API_BASE = os.environ.get("LLM_API_BASE", "https://api.openai.com/v1")
-LLM_API_KEY = os.environ.get("LLM_API_KEY", "")
-LLM_MODEL = os.environ.get("LLM_MODEL", "gpt-4o-mini")
+# LLM (OpenAI-compatible). Set these to your Flovia/OpenAI-compatible endpoint.
+# Flovia-friendly aliases are supported (FLOVIA_*).
+LLM_API_BASE = os.environ.get("LLM_API_BASE") or os.environ.get("FLOVIA_API_BASE") or "https://api.openai.com/v1"
+LLM_API_KEY = os.environ.get("LLM_API_KEY") or os.environ.get("FLOVIA_API_KEY") or ""
+LLM_MODEL = os.environ.get("LLM_MODEL") or os.environ.get("FLOVIA_MODEL") or "gpt-4o-mini"
 
-# Cost estimation (USD). Defaults are rough and should be set to your real model pricing.
-# Example: gpt-4o-mini input $0.15 / 1M, output $0.60 / 1M.
+# Cost estimation (USD). Defaults are rough and should be set to real pricing.
 LLM_INPUT_COST_PER_1M = float(os.environ.get("LLM_INPUT_COST_PER_1M", "0.15"))
 LLM_OUTPUT_COST_PER_1M = float(os.environ.get("LLM_OUTPUT_COST_PER_1M", "0.60"))
 LLM_ESTIMATED_OUTPUT_TOKENS = int(os.environ.get("LLM_ESTIMATED_OUTPUT_TOKENS", "1200"))
-LLM_SERVICE_MARKUP_PERCENT = float(os.environ.get("LLM_SERVICE_MARKUP_PERCENT", "30"))  # service margin
+LLM_SERVICE_MARKUP_PERCENT = float(os.environ.get("LLM_SERVICE_MARKUP_PERCENT", "30"))
 LLM_MIN_CHARGE_USD = float(os.environ.get("LLM_MIN_CHARGE_USD", "0.99"))
+# Paid bundle includes the initial LLM review + this many re-reviews after fixes.
+LLM_BUNDLE_REVIEWS = int(os.environ.get("LLM_BUNDLE_REVIEWS", "3"))  # 1 initial + 2 fixes
 
-# Gating for LLM reviews (so the owner can run it as a paid service).
-# If ALLOW_UNPAID_LLM_REVIEWS=true, anyone can run LLM review (owner pays API cost).
-# Otherwise a request must include a billing_token matching BILLING_ACCESS_TOKEN.
-ALLOW_UNPAID_LLM_REVIEWS = os.environ.get("ALLOW_UNPAID_LLM_REVIEWS", "false").lower() == "true"
-BILLING_ACCESS_TOKEN = os.environ.get("BILLING_ACCESS_TOKEN", "")
+# ETH payment config (EVM)
+PAYMENT_RECEIVER_ADDRESS = os.environ.get("PAYMENT_RECEIVER_ADDRESS", "")  # 0x...
+ETH_RPC_URL = os.environ.get("ETH_RPC_URL", "https://cloudflare-eth.com")  # public read RPC; can replace with your own
+ETH_CHAIN_ID = int(os.environ.get("ETH_CHAIN_ID", "1"))  # 1 = Ethereum mainnet
+ETHERSCAN_TX_BASE = os.environ.get("ETHERSCAN_TX_BASE", "https://etherscan.io/tx/")
+# Flat fee added to cover gas/ops variance (USD), plus optional percent
+PAYMENT_FLAT_FEE_USD = float(os.environ.get("PAYMENT_FLAT_FEE_USD", "0.50"))
+PAYMENT_FEE_PERCENT = float(os.environ.get("PAYMENT_FEE_PERCENT", "2"))
+# How long a quoted ETH amount is valid
+QUOTE_TTL_SECONDS = int(os.environ.get("QUOTE_TTL_SECONDS", "900"))  # 15 min
 
 APP_BASE_URL = os.environ.get("APP_BASE_URL", "http://localhost:8000").rstrip("/")
 

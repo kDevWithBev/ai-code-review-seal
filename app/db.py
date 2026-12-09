@@ -53,9 +53,37 @@ CREATE TABLE IF NOT EXISTS seals (
     FOREIGN KEY(review_id) REFERENCES reviews(id)
 );
 
+CREATE TABLE IF NOT EXISTS payment_quotes (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    repo_url TEXT NOT NULL,
+    repo_owner TEXT NOT NULL,
+    repo_name TEXT NOT NULL,
+    pr_number INTEGER,
+    ref TEXT,
+    head_sha TEXT,
+    wallet_address TEXT NOT NULL,
+    subtotal_usd REAL NOT NULL,
+    fee_usd REAL NOT NULL,
+    total_usd REAL NOT NULL,
+    eth_usd REAL NOT NULL,
+    amount_wei TEXT NOT NULL,
+    amount_eth TEXT NOT NULL,
+    receiver TEXT NOT NULL,
+    chain_id INTEGER NOT NULL,
+    estimate_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'quoted', -- quoted|paid|used|expired
+    tx_hash TEXT,
+    used_review_id TEXT,
+    bundle_total INTEGER NOT NULL DEFAULT 3,
+    bundle_remaining INTEGER NOT NULL DEFAULT 3
+);
+
 CREATE INDEX IF NOT EXISTS idx_reviews_repo ON reviews(repo_owner, repo_name);
 CREATE INDEX IF NOT EXISTS idx_findings_review ON findings(review_id);
 CREATE INDEX IF NOT EXISTS idx_seals_review ON seals(review_id);
+CREATE INDEX IF NOT EXISTS idx_quotes_status ON payment_quotes(status);
 """
 
 
@@ -79,6 +107,11 @@ def init_db():
         _ensure_column(conn, "reviews", "mode", "TEXT NOT NULL DEFAULT 'free'")
         _ensure_column(conn, "reviews", "seal_eligible", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "reviews", "cost_estimate_json", "TEXT")
+        _ensure_column(conn, "reviews", "payment_quote_id", "TEXT")
+        _ensure_column(conn, "reviews", "payment_tx_hash", "TEXT")
+        _ensure_column(conn, "reviews", "payer_wallet", "TEXT")
+        _ensure_column(conn, "payment_quotes", "bundle_total", "INTEGER NOT NULL DEFAULT 3")
+        _ensure_column(conn, "payment_quotes", "bundle_remaining", "INTEGER NOT NULL DEFAULT 3")
         conn.commit()
     finally:
         conn.close()
