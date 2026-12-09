@@ -182,26 +182,87 @@ const PAYMENTS_ENABLED = {{ 'true' if payments_configured else 'false' }};
 const CHAIN_ID = {{ eth_chain_id }};
 let connectedAccount = null;
 
+const FORM_KEY = 'vibecodechkr_form_v1';
+function saveFormState(){
+  try {
+    const mode = document.querySelector('input[name="mode"]:checked')?.value || 'free';
+    const state = {
+      repo_url: document.getElementById('repo_url').value,
+      pr_number: document.getElementById('pr_number').value,
+      ref: document.getElementById('ref').value,
+      billing_token: document.getElementById('billing_token').value,
+      mode,
+      quote_id: quoteField.value || '',
+      agree_terms: document.getElementById('agree_terms').checked,
+      agree_privacy: document.getElementById('agree_privacy').checked,
+    };
+    sessionStorage.setItem(FORM_KEY, JSON.stringify(state));
+  } catch(e) {}
+}
+function restoreFormState(){
+  try {
+    const raw = sessionStorage.getItem(FORM_KEY);
+    if(!raw) return;
+    const s = JSON.parse(raw);
+    if(s.repo_url) document.getElementById('repo_url').value = s.repo_url;
+    if(s.pr_number) document.getElementById('pr_number').value = s.pr_number;
+    if(s.ref) document.getElementById('ref').value = s.ref;
+    if(s.billing_token) document.getElementById('billing_token').value = s.billing_token;
+    if(s.quote_id) quoteField.value = s.quote_id;
+    if(s.agree_terms) document.getElementById('agree_terms').checked = true;
+    if(s.agree_privacy) document.getElementById('agree_privacy').checked = true;
+    if(s.mode === 'llm'){
+      const r = document.querySelector('input[name="mode"][value="llm"]');
+      if(r) r.checked = true;
+    }
+  } catch(e) {}
+}
+
 function syncMode(){
   const mode = document.querySelector('input[name="mode"]:checked').value;
   const isLlm = mode === 'llm';
   llmPayWrap.style.display = isLlm ? 'block' : 'none';
   payBtn.style.display = isLlm ? 'inline-flex' : 'none';
   submitBtn.textContent = isLlm ? 'Run paid LLM review' : 'Run review';
+  saveFormState();
 }
 modeRadios.forEach(r => r.addEventListener('change', syncMode));
+['repo_url','pr_number','ref','billing_token'].forEach(id => {
+  const el = document.getElementById(id); if(el) el.addEventListener('input', saveFormState);
+});
+['agree_terms','agree_privacy'].forEach(id => {
+  const el = document.getElementById(id); if(el) el.addEventListener('change', saveFormState);
+});
+restoreFormState();
 syncMode();
 
-async function connectWallet(){
-  if(!window.ethereum){ alert('No EVM wallet found. Install MetaMask or a compatible wallet.'); return; }
-  const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
-  connectedAccount = accounts && accounts[0] ? accounts[0] : null;
-  walletStatus.textContent = connectedAccount ? ('Connected: ' + connectedAccount) : 'Not connected';
-  return connectedAccount;
+async function connectWallet(e){
+  if(e && e.preventDefault) e.preventDefault();
+  if(!window.ethereum){ alert('No EVM wallet found. Install MetaMask or a compatible wallet.'); return null; }
+  try {
+    const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+    connectedAccount = accounts && accounts[0] ? accounts[0] : null;
+    walletStatus.textContent = connectedAccount ? ('Connected: ' + connectedAccount) : 'Not connected';
+    saveFormState();
+    return connectedAccount;
+  } catch(err) {
+    walletStatus.textContent = 'Wallet connect failed: ' + (err && err.message ? err.message : err);
+    return null;
+  }
 }
-document.getElementById('connect-wallet').addEventListener('click', async () => {
-  try { await connectWallet(); } catch(e){ walletStatus.textContent = 'Wallet connect failed: ' + (e.message || e); }
-});
+document.getElementById('connect-wallet').addEventListener('click', connectWallet);
+
+// Handle wallet account/chain changes without wiping the form
+if(window.ethereum && window.ethereum.on){
+  window.ethereum.on('accountsChanged', (accounts) => {
+    connectedAccount = accounts && accounts[0] ? accounts[0] : null;
+    walletStatus.textContent = connectedAccount ? ('Connected: ' + connectedAccount) : 'Not connected';
+  });
+  window.ethereum.on('chainChanged', () => {
+    // Avoid full reload that clears the form; just update status
+    walletStatus.textContent = connectedAccount ? ('Connected: ' + connectedAccount + ' (chain changed)') : 'Chain changed. Reconnect wallet.';
+  });
+}
 
 function formVals(){
   return {
@@ -276,6 +337,8 @@ payBtn.addEventListener('click', async () => {
     const conf = await cres.json();
     if(!cres.ok){ payResult.textContent = 'Payment confirmation failed: ' + (conf.detail || JSON.stringify(conf)) + ' (tx: ' + txHash + ')'; return; }
     quoteField.value = quote.quote_id;
+    quoteField.value = quote.quote_id;
+    saveFormState();
     payResult.innerHTML = '<strong>Payment confirmed.</strong> Quote <span class="mono">' + quote.quote_id + '</span> is paid. Bundle reviews remaining: ' + conf.bundle_remaining + '.<br/>Now click "Run paid LLM review".';
   }catch(err){
     payResult.textContent = 'Payment failed: ' + (err && err.message ? err.message : err);
