@@ -24,7 +24,7 @@
     <section class="card">
       <div class="review-head">
         <div>
-          <p class="eyebrow">Code review report</p>
+          <p class="eyebrow">Independent third-party review report</p>
           <h1 class="repo-title">{{ review.repo_owner }}/{{ review.repo_name }}</h1>
           <p class="muted">
             {% if review.pr_number %}Pull request #{{ review.pr_number }} · {% endif %}
@@ -67,11 +67,11 @@
       {% else %}
         {% if seal %}
         <div class="notice ok">
-          <strong>Official review passed.</strong> A verified seal was issued for this exact commit. The seal can be downloaded and placed on your app/site, and anyone can verify it on the verification page.
+          <strong>Official third-party review passed.</strong> vibecodechkr, an independent outside verifier, issued a verifiable seal for this exact commit. The seal can be downloaded and placed on your app/site, and anyone can verify it on the verification page.
         </div>
         {% else %}
         <div class="notice ok subtle">
-          <strong>Free scan passed.</strong> No critical/high issues were found by the automated heuristic scan. This is useful feedback, but <strong>no official seal is issued for free scans</strong>. Run a paid LLM review to receive an official verifiable seal.
+          <strong>Free scan passed.</strong> No critical/high issues were found by the automated heuristic scan. This is useful feedback, but <strong>no official seal is issued for free scans</strong>. Run a paid LLM review to receive an official verifiable third-party seal.
         </div>
         {% endif %}
       {% endif %}
@@ -105,9 +105,9 @@
       </div>
 
       <div class="card">
-        <h2>Official seal</h2>
+        <h2>Official third-party seal</h2>
         {% if seal %}
-          <p class="muted">This official seal is bound to commit <span class="mono">{{ (review.head_sha or '')[:12] }}</span>. Verification confirms it was issued by this app for that commit after a passing LLM review.</p>
+          <p class="muted">This official seal is bound to commit <span class="mono">{{ (review.head_sha or '')[:12] }}</span>. Verification confirms vibecodechkr, an independent third-party verifier, issued it for that commit after a passing paid LLM review that checked for typical security issues.</p>
           <div class="seal-box compact">
             <img src="/seal/{{ seal.id }}/download" alt="Verified seal" class="seal-img" />
           </div>
@@ -121,7 +121,7 @@
   &lt;img src="{{ app_base_url }}/embed/{{ seal.id }}.svg" alt="Official AI Code Review Seal" /&gt;
 &lt;/a&gt;</pre>
         {% else %}
-          <p class="muted">No official seal issued. Official seals are issued only for <strong>passing paid LLM reviews</strong>.</p>
+          <p class="muted">No official seal issued. Official seals are issued only for <strong>passing paid LLM reviews</strong>, so users can confirm an outside source reviewed the code for typical security issues.</p>
           {% if review.mode != 'llm' %}
           <form method="post" action="/review" class="form">
             <input type="hidden" name="repo_url" value="https://github.com/{{ review.repo_owner }}/{{ review.repo_name }}" />
@@ -182,7 +182,7 @@
   </main>
 
   <footer class="wrap footer">
-    <p>vibecodechkr automated review only. No guarantees. A passing official seal means this commit passed the configured paid LLM review checks at review time. <a href="/legal">Terms & Privacy</a></p>
+    <p>vibecodechkr is an independent third-party verifier. Automated review only; no guarantees. A passing official seal means this commit passed the configured paid LLM review checks for typical security issues at review time. <a href="/legal">Terms & Privacy</a></p>
   </footer>
 </body>
 </html>

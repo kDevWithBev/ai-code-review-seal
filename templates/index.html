@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>vibecodechkr</title>
-  <meta name="description" content="vibecodechkr — GitHub code security reviews with actionable reports and official verifiable seals." />
+    <title>vibecodechkr — Independent third-party code review</title>
+  <meta name="description" content="vibecodechkr is an independent third-party verifier for GitHub code. Get an outside review for typical security issues, actionable fix reports, and an official verifiable seal when a paid LLM review passes." />
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
@@ -23,11 +23,12 @@
   <main class="wrap">
     <section class="hero hero-split">
       <div>
-        <p class="eyebrow">GitHub security review</p>
-        <h1>Check your code before it ships.</h1>
-        <p class="lede">vibecodechkr scans GitHub repos and PRs, gives clear fix-it recommendations, and issues an <strong>official verifiable seal</strong> when a paid LLM review passes.</p>
+        <p class="eyebrow">Independent third-party code verifier</p>
+        <h1>Get an outside check before you ship.</h1>
+        <p class="lede">vibecodechkr is an independent third-party verifier for GitHub code. It reviews repos and PRs for typical security issues, gives clear fix-it recommendations, and issues an <strong>official verifiable seal</strong> when a paid LLM review passes.</p>
         <div class="hero-pills">
-          <span class="hero-pill">GitHub-based</span>
+          <span class="hero-pill">Independent third-party review</span>
+          <span class="hero-pill">Typical security checks</span>
           <span class="hero-pill">Actionable .md report</span>
           <span class="hero-pill">Verifiable seal</span>
         </div>
@@ -40,7 +41,7 @@
     <section class="grid two">
       <div class="card">
         <h2>New review</h2>
-        <p class="muted">Paste a GitHub repo or PR URL. For private repos, set <code>GITHUB_TOKEN</code> on the server.</p>
+        <p class="muted">Paste a GitHub repo or PR URL for an independent outside review. vibecodechkr checks for typical security issues and gives actionable fixes. For private repos, set <code>GITHUB_TOKEN</code> on the server.</p>
         <form method="post" action="/review" class="form" id="review-form">
           <label>GitHub repository or PR URL
             <input type="text" name="repo_url" id="repo_url" placeholder="https://github.com/owner/repo or .../pull/123" required />
@@ -111,7 +112,7 @@
 
       <div class="card" id="verify">
         <h2>Verify an official seal</h2>
-        <p class="muted">Official seals are issued only for passing paid LLM reviews. Verification checks the signed record held by this app — the image alone is not proof.</p>
+        <p class="muted">Use this to confirm an outside vibecodechkr review passed for a specific commit. Official seals are issued only for passing paid LLM reviews. Verification checks the signed record held by this app — the image alone is not proof.</p>
         <form id="verify-form" class="form" onsubmit="return goVerify(event)">
           <label>Seal ID
             <input type="text" id="seal_id_input" placeholder="seal_abc123..." />
@@ -123,6 +124,18 @@
         <pre class="code">POST /api/verify-token
 token=&lt;seal_token&gt;</pre>
       </div>
+    </section>
+
+    <section class="card">
+      <div class="section-head">
+        <h2>Why users trust it</h2>
+      </div>
+      <div class="trust-grid">
+        <div class="trust-item"><strong>Independent outside review</strong><span class="muted small">A third-party check separate from your own team, so users can see the code was reviewed by an outside source.</span></div>
+        <div class="trust-item"><strong>Typical security issues</strong><span class="muted small">Looks for common risks like exposed secrets, injection, unsafe auth patterns, risky config, and other obvious security issues.</span></div>
+        <div class="trust-item"><strong>Verifiable proof</strong><span class="muted small">Passing paid LLM reviews can receive an official seal that verifies against this app’s signed record for the exact commit.</span></div>
+      </div>
+      <p class="muted small" style="margin-top:14px">No automated review can guarantee software is bug-free or secure. vibecodechkr is a helpful outside check, not a replacement for audits, tests, or human review.</p>
     </section>
 
     <section class="card">
@@ -158,7 +171,7 @@ token=&lt;seal_token&gt;</pre>
   </main>
 
   <footer class="wrap footer">
-    <p>vibecodechkr provides automated feedback with no guarantees. Official seals are issued only for passing paid LLM reviews and are bound to a specific commit. <a href="/legal">Terms & Privacy</a></p>
+    <p>vibecodechkr is an independent third-party verifier. It provides automated review for typical security issues with no guarantees. Official seals are issued only for passing paid LLM reviews and are bound to a specific commit. <a href="/legal">Terms & Privacy</a></p>
   </footer>
 
 <script>

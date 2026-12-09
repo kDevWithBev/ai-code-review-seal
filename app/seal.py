@@ -39,7 +39,7 @@ def make_payload(*, seal_id: str, review_id: str, repo_full_name: str, head_sha:
         "score": score,
         "verdict": "PASS",
         "issued_at": datetime.now(timezone.utc).isoformat(),
-        "issuer": "AI Code Review",
+        "issuer": "vibecodechkr",
     }
 
 
@@ -58,7 +58,7 @@ def verify_url(seal_id: str) -> str:
     return f"{APP_BASE_URL}/verify/{seal_id}"
 
 
-def render_seal_image(*, seal_id: str, repo_full_name: str, head_sha: str, score: int, issued_at: str, subtitle: str = "Official AI Code Review — LLM Security Review") -> Path:
+def render_seal_image(*, seal_id: str, repo_full_name: str, head_sha: str, score: int, issued_at: str, subtitle: str = "vibecodechkr — Independent Third-Party Review") -> Path:
     """Render a seal badge PNG. Verification happens via the signed token/URL."""
     size = (920, 540)
     bg = "#0f1f17"

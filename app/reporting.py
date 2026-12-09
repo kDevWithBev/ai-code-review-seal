@@ -19,7 +19,7 @@ def build_report_md(review: Dict[str, Any], findings: List[Dict[str, Any]]) -> s
     seal_line = f"- Seal ID: `{seal_id}` (official, LLM-verified)\n" if seal_id else "- Seal: not issued\n"
 
     lines = []
-    lines.append(f"# AI Code Review Report")
+    lines.append(f"# vibecodechkr Third-Party Code Review Report")
     lines.append("")
     lines.append(f"**Repository:** `{repo}`  ")
     lines.append(f"**Commit:** `{head}`  ")
@@ -66,14 +66,14 @@ def build_report_md(review: Dict[str, Any], findings: List[Dict[str, Any]]) -> s
             lines.append(f"- Note: {cost.get('note')}")
         lines.append("")
 
-    lines.append("## Summary")
+    lines.append("## Independent review summary")
     lines.append(review.get("summary") or "No summary.")
     lines.append("")
     lines.append("## Findings & Recommended Actions")
     if not findings:
         lines.append("No issues were detected by the automated checks.")
         lines.append("")
-        lines.append("**Recommended action:** Proceed with normal human review and merge checks (tests, CI, dependency audit).")
+        lines.append("**Recommended action:** Proceed with normal human review and merge checks (tests, CI, dependency audit). This independent third-party scan did not flag typical security issues in the reviewed diff, but it is not a guarantee.")
     else:
         lines.append("")
         lines.append("| Severity | Category | File | Issue | Recommended action |")
@@ -108,8 +108,8 @@ def build_report_md(review: Dict[str, Any], findings: List[Dict[str, Any]]) -> s
     if seal_id:
         lines.append("This review issued an official seal. Verify it on the app's Verify page using the Seal ID or the verification link embedded in the seal. The seal image alone is not proof; verification requires the signed seal record held by the app.")
     else:
-        lines.append("No official seal was issued for this review. Official seals are issued only for passing paid LLM reviews.")
+        lines.append("No official seal was issued for this review. Official seals are issued only for passing paid LLM reviews, so users can rely on verification by an outside source.")
     lines.append("")
     lines.append("---")
-    lines.append("_Automated review assists with security checks but does not guarantee the absence of vulnerabilities._")
+    lines.append("_vibecodechkr is an independent third-party automated review. It helps check for typical security issues but does not guarantee the absence of vulnerabilities._")
     return "\n".join(lines) + "\n"

@@ -43,7 +43,7 @@ from .seal import (
     verify_signature,
 )
 
-app = FastAPI(title="AI Code Review", description="GitHub code review with verifiable security seals")
+app = FastAPI(title="vibecodechkr", description="Independent third-party GitHub code review with verifiable security seals")
 BASE = Path(__file__).resolve().parent.parent
 app.mount("/static", StaticFiles(directory=str(BASE / "static")), name="static")
 templates = Jinja2Templates(directory=str(BASE / "templates"))

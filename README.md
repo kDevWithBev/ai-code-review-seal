@@ -1,18 +1,20 @@
 # vibecodechkr
 
-vibecodechkr is a web app for GitHub-based code security reviews. It generates a Markdown report with recommended actions, supports resubmitting amended code, and issues a **verifiable official seal** only for passing paid LLM reviews.
+vibecodechkr is an **independent third-party code verifier** for GitHub repositories. It gives users an outside review that checks code for typical security issues, generates a Markdown report with recommended actions, supports resubmitting amended code, and issues a **verifiable official seal** only when a passing paid LLM review is completed.
 
 ## What it does
 
+- **Independent third-party review:** vibecodechkr acts as an outside source that reviews your GitHub repo/PR diff for typical security issues (secrets, injection risks, auth issues, unsafe patterns, misconfigurations, etc.) and gives clear recommended actions.
 - **Free scan (no LLM / no API inference cost):** heuristic security/quality scan of a GitHub repo or PR diff. Produces a report + recommended actions. **No official seal.**
 - **Paid LLM review (ETH):** heuristic scan + LLM-assisted review (OpenAI-compatible API, including Flovia-compatible config). Requires a verified ETH payment quote. **Official seal is issued only when a paid LLM review passes.**
 - **Cost estimate:** estimates LLM cost before running. Default bundle covers **3 LLM reviews** (1 initial + 2 re-reviews after fixes).
 - **Resubmit:** rerun review on the latest commit/ref (paid bundle can be reused for reruns).
-- **Verifiable seal:** signed token/record stored by the app; verification is done against the app registry (copying the image alone is not proof).
+- **Verifiable seal:** signed token/record stored by the app; verification is done against the app registry so users can confirm an outside review passed for that exact commit (copying the image alone is not proof).
 
 ## Important limitations
 
-- Automated review only. **No guarantees.** A passing seal is not a security guarantee.
+- Automated review only. **No guarantees.** A passing seal is not a security guarantee and does not mean code is free of all vulnerabilities.
+- The review checks for **typical security issues**; it is not a full manual audit or penetration test.
 - The app does not intentionally store or copy your full source code. It stores review metadata/results (repo, ref/commit, findings, report, seal records).
 - For paid LLM reviews, code/diff snippets may be sent to the configured model provider. Provider data handling depends on the provider. Use private/trusted providers when possible.
 
@@ -66,14 +68,20 @@ Cost/quote tuning:
 
 ## How to input your Flovia API
 
-1. In Flovia, get your API key and the OpenAI-compatible API base URL for the model endpoint you want to use.
+1. In Flovia Console, create an API key (starts with `flv_...`). Docs: https://docs.flovia.dev/access/
 2. In Render (or your host) set env vars:
-   - `FLOVIA_API_KEY=...`
-   - `FLOVIA_API_BASE=...` (the OpenAI-compatible base URL; the app will call `${FLOVIA_API_BASE}/chat/completions`)
-   - `FLOVIA_MODEL=...` (model name supported by that endpoint)
+   - `FLOVIA_API_KEY=flv_...`
+   - `FLOVIA_API_BASE=https://api.flovia.dev`
+   - `FLOVIA_MODEL=gpt-6-luna` (or another model available to your account)
 3. Redeploy. The app will use Flovia for **Paid LLM review** runs.
 
-If you're unsure of the exact base URL/model name, use the values shown in your Flovia API/console docs for the OpenAI-compatible chat completions endpoint.
+Notes:
+- The app auto-detects Flovia and calls `POST https://api.flovia.dev/openai/v1/responses` (Flovia OpenAI generation endpoint) with the required `Flovia-Operation-Id` header.
+- To list models available to your key:
+
+```bash
+curl -sS https://api.flovia.dev/openai/v1/models   -H "Authorization: Bearer $FLOVIA_API_KEY"
+```
 
 ## ETH payments (recommended: Base)
 
