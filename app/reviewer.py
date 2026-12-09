@@ -1,5 +1,7 @@
 import math
+import os
 import re
+import uuid
 from dataclasses import dataclass, asdict
 from typing import Any, Dict, List, Optional, Tuple
 import httpx
@@ -327,8 +329,30 @@ def estimate_llm_cost(files: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def _is_flovia_api() -> bool:
+    base = (LLM_API_BASE or "").lower()
+    provider = (os.environ.get("LLM_PROVIDER") or "").lower()
+    return provider == "flovia" or "api.flovia.dev" in base
+
+
+def _extract_openai_responses_text(data: Dict[str, Any]) -> str:
+    texts = []
+    for item in data.get("output", []) or []:
+        if not isinstance(item, dict):
+            continue
+        for part in item.get("content", []) or []:
+            if isinstance(part, dict) and part.get("type") == "output_text" and isinstance(part.get("text"), str):
+                texts.append(part["text"])
+    if texts:
+        return "\n".join(texts).strip()
+    ot = data.get("output_text")
+    if isinstance(ot, str):
+        return ot.strip()
+    return ""
+
+
 async def llm_review(files: List[Dict[str, Any]], heuristic: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Optional: refine with an OpenAI-compatible model. Returns None if not configured or fails."""
+    """Optional: refine with an OpenAI-compatible model or Flovia. Returns None if not configured or fails."""
     if not LLM_API_KEY:
         return None
 
@@ -347,28 +371,50 @@ async def llm_review(files: List[Dict[str, Any]], heuristic: Dict[str, Any]) -> 
     )
     user = (
         "Review these GitHub diff patches. Also consider these heuristic findings and avoid duplicates:\n"
-        f"{heuristic['findings'][:20]}\n\nPATCHES:\n" + patch_text
+        f"{heuristic.get('findings', [])[:20]}\n\nPATCHES:\n" + patch_text
     )
 
     try:
-        async with httpx.AsyncClient(timeout=90) as client:
-            r = await client.post(
-                f"{LLM_API_BASE.rstrip('/')}/chat/completions",
-                headers={"Authorization": f"Bearer {LLM_API_KEY}", "Content-Type": "application/json"},
-                json={
+        async with httpx.AsyncClient(timeout=120) as client:
+            if _is_flovia_api():
+                payload = {
                     "model": LLM_MODEL,
-                    "temperature": 0.1,
-                    "response_format": {"type": "json_object"},
-                    "messages": [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": user},
-                    ],
-                },
-            )
-            if r.status_code >= 400:
-                return None
-            data = r.json()
-            content = data["choices"][0]["message"]["content"]
+                    "input": user,
+                    "instructions": system,
+                    "max_output_tokens": min(2000, max(200, LLM_ESTIMATED_OUTPUT_TOKENS)),
+                }
+                op_id = "op_review_" + uuid.uuid4().hex[:24]
+                r = await client.post(
+                    f"{LLM_API_BASE.rstrip('/')}/openai/v1/responses",
+                    headers={
+                        "Authorization": f"Bearer {LLM_API_KEY}",
+                        "Content-Type": "application/json",
+                        "Flovia-Operation-Id": op_id,
+                    },
+                    json=payload,
+                )
+                if r.status_code >= 400:
+                    return None
+                data = r.json()
+                content = _extract_openai_responses_text(data)
+            else:
+                r = await client.post(
+                    f"{LLM_API_BASE.rstrip('/')}/chat/completions",
+                    headers={"Authorization": f"Bearer {LLM_API_KEY}", "Content-Type": "application/json"},
+                    json={
+                        "model": LLM_MODEL,
+                        "temperature": 0.1,
+                        "response_format": {"type": "json_object"},
+                        "messages": [
+                            {"role": "system", "content": system},
+                            {"role": "user", "content": user},
+                        ],
+                    },
+                )
+                if r.status_code >= 400:
+                    return None
+                data = r.json()
+                content = data["choices"][0]["message"]["content"]
     except Exception:
         return None
 
