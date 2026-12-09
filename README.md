@@ -55,8 +55,9 @@ Cost/quote tuning:
 - `ETH_CHAIN_ID` (default `8453`, Base mainnet)
 - `ETH_CHAIN_NAME` (default `Base`)
 - `ETHERSCAN_TX_BASE` (default `https://basescan.org/tx/`)
-- `PAYMENT_FLAT_FEE_USD` (default `0.25`)
-- `PAYMENT_FEE_PERCENT` (default `2`)
+- `SERVICE_FEE_USD` (default `10.00`) flat fee for providing the review service
+- `PAYMENT_FLAT_FEE_USD` (default `0.25`) network/ops variance fee
+- `PAYMENT_FEE_PERCENT` (default `2`) percent fee
 - `QUOTE_TTL_SECONDS` (default `900`)
 
 ### Owner/testing bypass (optional)

@@ -10,6 +10,7 @@ from .config import (
     ETH_CHAIN_ID,
     ETH_CHAIN_NAME,
     PAYMENT_RECEIVER_ADDRESS,
+    SERVICE_FEE_USD,
     PAYMENT_FLAT_FEE_USD,
     PAYMENT_FEE_PERCENT,
     QUOTE_TTL_SECONDS,
@@ -59,9 +60,15 @@ def eth_to_wei(eth_amount: float) -> int:
 
 
 def apply_fees(usd_subtotal: float) -> Dict[str, float]:
-    fee = (usd_subtotal * (PAYMENT_FEE_PERCENT / 100.0)) + PAYMENT_FLAT_FEE_USD
-    total = usd_subtotal + fee
+    """usd_subtotal is the estimated LLM/API cost for the bundle."""
+    percent_fee = usd_subtotal * (PAYMENT_FEE_PERCENT / 100.0)
+    fee = percent_fee + PAYMENT_FLAT_FEE_USD
+    total = usd_subtotal + SERVICE_FEE_USD + fee
     return {
+        "llm_cost_usd": round(usd_subtotal, 6),
+        "service_fee_usd": round(SERVICE_FEE_USD, 6),
+        "percent_fee_usd": round(percent_fee, 6),
+        "network_fee_usd": round(PAYMENT_FLAT_FEE_USD, 6),
         "subtotal_usd": round(usd_subtotal, 6),
         "fee_usd": round(fee, 6),
         "total_usd": round(total, 6),

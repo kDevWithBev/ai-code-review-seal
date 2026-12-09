@@ -32,8 +32,9 @@ ETH_RPC_URL = os.environ.get("ETH_RPC_URL", "https://mainnet.base.org")  # Base 
 ETH_CHAIN_ID = int(os.environ.get("ETH_CHAIN_ID", "8453"))  # 8453 = Base mainnet
 ETH_CHAIN_NAME = os.environ.get("ETH_CHAIN_NAME", "Base")
 ETHERSCAN_TX_BASE = os.environ.get("ETHERSCAN_TX_BASE", "https://basescan.org/tx/")
-# Flat fee added to cover gas/ops variance (USD), plus optional percent
-PAYMENT_FLAT_FEE_USD = float(os.environ.get("PAYMENT_FLAT_FEE_USD", "0.25"))
+# Fees (USD)
+SERVICE_FEE_USD = float(os.environ.get("SERVICE_FEE_USD", "10.00"))  # flat fee for providing the review service
+PAYMENT_FLAT_FEE_USD = float(os.environ.get("PAYMENT_FLAT_FEE_USD", "0.25"))  # covers gas/ops variance
 PAYMENT_FEE_PERCENT = float(os.environ.get("PAYMENT_FEE_PERCENT", "2"))
 # How long a quoted ETH amount is valid
 QUOTE_TTL_SECONDS = int(os.environ.get("QUOTE_TTL_SECONDS", "900"))  # 15 min

@@ -288,8 +288,9 @@ document.getElementById('estimate-btn').addEventListener('click', async () => {
       'Bundle: ' + data.bundle_reviews + ' LLM reviews (initial + ' + Math.max(0, (data.bundle_reviews||1)-1) + ' re-reviews).<br/>' +
       'Model: ' + data.model + ' · Files in context: ' + data.files_included + '/' + data.files_considered +
       ' · Est. tokens in/out (per review): ' + data.estimated_input_tokens + '/' + data.estimated_output_tokens +
-      '<br/>Subtotal: $' + data.subtotal_usd + ' · Fees: $' + data.fee_usd + ' (flat $' + data.flat_fee_usd + ' + ' + data.fee_percent + '%)' +
-      '<br/>Commit: ' + (data.commit || '').slice(0,12) + ' · ' + (data.note || '') +
+      '<br/>LLM/API estimate: $' + (data.llm_cost_usd ?? data.subtotal_usd) + ' · Service fee: $' + (data.service_fee_usd ?? 0) + ' · Network/ops + % fee: $' + data.fee_usd + ' (flat $' + data.flat_fee_usd + ' + ' + data.fee_percent + '%)' +
+      '<br/><strong>Total: $' + data.total_usd + ' USD</strong> · Commit: ' + (data.commit || '').slice(0,12) +
+      '<br/>' + (data.note || '') +
       '</div>';
   }catch(err){
     out.textContent = 'Estimate failed: ' + err;
@@ -309,7 +310,7 @@ payBtn.addEventListener('click', async () => {
     const qres = await fetch('/quote', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body});
     const quote = await qres.json();
     if(!qres.ok){ payResult.textContent = 'Quote failed: ' + (quote.detail || JSON.stringify(quote)); return; }
-    payResult.innerHTML = 'Quote created. Bundle: ' + quote.bundle_reviews + ' reviews. Total: $' + quote.total_usd + ' USD (~' + quote.payment.amount_eth + ' ETH on ' + (quote.payment.chain_name || 'selected chain') + ').<br/>Requesting wallet transaction...';
+    payResult.innerHTML = 'Quote created. Bundle: ' + quote.bundle_reviews + ' reviews. Total: $' + quote.total_usd + ' USD (~' + quote.payment.amount_eth + ' ETH on ' + (quote.payment.chain_name || 'selected chain') + ').<br/>Includes service fee + LLM/API estimate + network/ops fees. Requesting wallet transaction...';
 
     // ensure chain
     const chainHex = '0x' + CHAIN_ID.toString(16);
