@@ -41,6 +41,8 @@ def build_report_md(review: Dict[str, Any], findings: List[Dict[str, Any]]) -> s
     if cost:
         lines.append("## LLM review cost estimate")
         lines.append(f"- Model: `{cost.get('model')}`")
+        if cost.get('llm_provider'):
+            lines.append(f"- LLM provider: {cost.get('llm_provider')}")
         lines.append(f"- Files included in LLM context: {cost.get('files_included')} / {cost.get('files_considered')}")
         lines.append(f"- Estimated input/output tokens (per review): {cost.get('estimated_input_tokens')} / {cost.get('estimated_output_tokens')}")
         if cost.get('bundle_reviews'):

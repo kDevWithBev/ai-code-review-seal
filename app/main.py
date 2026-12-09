@@ -226,8 +226,11 @@ async def _run_review(
         from .payments import apply_fees
         bundle_subtotal = round(single.get("estimated_total_usd", 0) * LLM_BUNDLE_REVIEWS, 6)
         priced = apply_fees(bundle_subtotal)
+        llm_provider = "flovia" if ("api.flovia.dev" in (os.environ.get("FLOVIA_API_BASE","") + os.environ.get("LLM_API_BASE","")).lower() or os.environ.get("LLM_PROVIDER","").lower()=="flovia") else "openai-compatible"
         cost_estimate = {
             **single,
+            "llm_provider": llm_provider,
+            "llm_base_url": (os.environ.get("FLOVIA_API_BASE") or os.environ.get("LLM_API_BASE") or ""),
             "bundle_reviews": LLM_BUNDLE_REVIEWS,
             "bundle_note": f"Includes {LLM_BUNDLE_REVIEWS} LLM reviews total (1 initial + {max(0, LLM_BUNDLE_REVIEWS-1)} re-reviews after fixes).",
             "llm_cost_usd": priced.get("llm_cost_usd", bundle_subtotal),
