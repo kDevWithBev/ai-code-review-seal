@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AI Code Review</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap nav">
+      <a class="brand" href="/"><span class="mark">◈</span> AI Code Review</a>
+      <nav class="links">
+        <a href="/">Reviews</a>
+        <a href="#verify" class="muted-link">Verify a seal</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <p class="eyebrow">Third-party automated security review</p>
+      <h1>Review GitHub code. Ship with a verifiable seal.</h1>
+      <p class="lede">Submit a GitHub repository or pull request. The AI agent scans the code, produces a report with recommended actions, and issues a tamper-evident verification seal when the code passes.</p>
+    </section>
+
+    <section class="grid two">
+      <div class="card">
+        <h2>New review</h2>
+        <p class="muted">Paste a GitHub repo or PR URL. For private repos, set <code>GITHUB_TOKEN</code> on the server.</p>
+        <form method="post" action="/review" class="form">
+          <label>GitHub repository or PR URL
+            <input type="text" name="repo_url" placeholder="https://github.com/owner/repo or .../pull/123" required />
+          </label>
+          <div class="row">
+            <label>PR number (optional)
+              <input type="text" name="pr_number" placeholder="e.g. 42" />
+            </label>
+            <label>Branch / ref (optional)
+              <input type="text" name="ref" placeholder="main" />
+            </label>
+          </div>
+          <button type="submit" class="btn primary">Run security review</button>
+          <p class="hint">The review is based on GitHub diff/commit data. Results are saved as a Markdown report you can download and act on.</p>
+        </form>
+      </div>
+
+      <div class="card" id="verify">
+        <h2>Verify a seal</h2>
+        <p class="muted">Anyone can verify a seal. Verification checks the signed record held by this app — the image alone is not proof.</p>
+        <form id="verify-form" class="form" onsubmit="return goVerify(event)">
+          <label>Seal ID
+            <input type="text" id="seal_id_input" placeholder="seal_abc123..." />
+          </label>
+          <button type="submit" class="btn">Verify seal</button>
+        </form>
+        <div class="divider"></div>
+        <p class="muted small">Have a seal token? Verify via API:</p>
+        <pre class="code">POST /api/verify-token
+token=&lt;seal_token&gt;</pre>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-head">
+        <h2>Recent reviews</h2>
+      </div>
+      {% if reviews %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Time (UTC)</th><th>Repository</th><th>Target</th><th>Score</th><th>Status</th><th>Seal</th><th></th></tr>
+          </thead>
+          <tbody>
+            {% for r in reviews %}
+            <tr>
+              <td class="mono small">{{ r.created_at[:19].replace('T',' ') }}</td>
+              <td>{{ r.repo_owner }}/{{ r.repo_name }}</td>
+              <td class="mono small">{% if r.pr_number %}PR #{{ r.pr_number }}{% else %}{{ r.ref or 'default' }}{% endif %} @ {{ (r.head_sha or '')[:7] }}</td>
+              <td><span class="score">{{ r.score }}/100</span></td>
+              <td><span class="pill {{ r.status }}">{{ r.status }}</span></td>
+              <td>{% if r.seal_id %}<a class="mono small" href="/verify/{{ r.seal_id }}">{{ r.seal_id }}</a>{% else %}<span class="muted">—</span>{% endif %}</td>
+              <td><a class="btn small" href="/reviews/{{ r.id }}">Open</a></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+        <p class="muted">No reviews yet. Run one above.</p>
+      {% endif %}
+    </section>
+  </main>
+
+  <footer class="wrap footer">
+    <p>Automated checks assist review but do not guarantee absence of vulnerabilities. Seals are bound to a specific commit.</p>
+  </footer>
+
+<script>
+function goVerify(e){
+  e.preventDefault();
+  const v = document.getElementById('seal_id_input').value.trim();
+  if(!v) return false;
+  // allow pasting full URL or token-ish
+  const m = v.match(/seal_[a-f0-9]+/i);
+  window.location.href = '/verify/' + (m ? m[0] : encodeURIComponent(v));
+  return false;
+}
+</script>
+</body>
+</html>

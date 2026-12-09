@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Review {{ review.id }} - AI Code Review</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap nav">
+      <a class="brand" href="/"><span class="mark">◈</span> AI Code Review</a>
+      <nav class="links">
+        <a href="/">Reviews</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="breadcrumb"><a href="/">Reviews</a> / <span class="mono">{{ review.id }}</span></div>
+
+    <section class="card">
+      <div class="review-head">
+        <div>
+          <p class="eyebrow">Code review report</p>
+          <h1 class="repo-title">{{ review.repo_owner }}/{{ review.repo_name }}</h1>
+          <p class="muted">
+            {% if review.pr_number %}Pull request #{{ review.pr_number }} · {% endif %}
+            Ref: <span class="mono">{{ review.ref or 'default' }}</span> ·
+            Commit: <span class="mono">{{ (review.head_sha or '')[:12] }}</span>
+          </p>
+        </div>
+        <div class="status-box">
+          <div class="score-big {{ 'pass' if review.passed else 'fail' }}">{{ review.score }}<span>/100</span></div>
+          <span class="pill {{ review.status }}">{{ review.status }}</span>
+        </div>
+      </div>
+
+      <div class="actions">
+        <a class="btn" href="/reviews/{{ review.id }}/report.md" download>Download report (.md)</a>
+        <form method="post" action="/reviews/{{ review.id }}/rerun" style="display:inline">
+          <button type="submit" class="btn primary">Resubmit / Re-run review</button>
+        </form>
+        {% if seal %}
+          <a class="btn good" href="/seal/{{ seal.id }}/download">Download verified seal</a>
+          <a class="btn" href="/verify/{{ seal.id }}">Verify seal</a>
+        {% endif %}
+        <a class="btn ghost" href="https://github.com/{{ review.repo_owner }}/{{ review.repo_name }}{% if review.pr_number %}/pull/{{ review.pr_number }}{% endif %}" target="_blank" rel="noopener">View on GitHub</a>
+      </div>
+
+      {% if not review.passed %}
+      <div class="notice warn">
+        <strong>Review did not pass.</strong> Apply the recommended actions below, push fixes to GitHub, then click <strong>Resubmit / Re-run review</strong>. A verified seal is issued only when the review passes (no critical/high findings and score ≥ 80).
+      </div>
+      {% else %}
+      <div class="notice ok">
+        <strong>Review passed.</strong> A verified seal was issued for this exact commit. The seal can be downloaded and placed on your app/site, and anyone can verify it on the verification page.
+      </div>
+      {% endif %}
+    </section>
+
+    <section class="grid two">
+      <div class="card">
+        <h2>Summary</h2>
+        <p>{{ review.summary }}</p>
+        <div class="stats">
+          <div class="stat"><span class="k">Critical</span><span class="v sev-critical">{{ counts.get('critical', 0) }}</span></div>
+          <div class="stat"><span class="k">High</span><span class="v sev-high">{{ counts.get('high', 0) }}</span></div>
+          <div class="stat"><span class="k">Medium</span><span class="v sev-medium">{{ counts.get('medium', 0) }}</span></div>
+          <div class="stat"><span class="k">Low</span><span class="v sev-low">{{ counts.get('low', 0) }}</span></div>
+          <div class="stat"><span class="k">Info</span><span class="v">{{ counts.get('info', 0) }}</span></div>
+        </div>
+        <p class="muted small mt">Review ID: <span class="mono">{{ review.id }}</span><br/>Created: <span class="mono">{{ review.created_at }}</span></p>
+      </div>
+
+      <div class="card">
+        <h2>Verified seal</h2>
+        {% if seal %}
+          <p class="muted">This seal is bound to commit <span class="mono">{{ (review.head_sha or '')[:12] }}</span>. Verification confirms it was issued by this app for that commit.</p>
+          <div class="seal-box">
+            <img src="/seal/{{ seal.id }}/download" alt="Verified seal" class="seal-img" />
+          </div>
+          <div class="meta-list">
+            <div><span class="k">Seal ID</span> <span class="mono">{{ seal.id }}</span></div>
+            <div><span class="k">Verify URL</span> <a class="mono small" href="/verify/{{ seal.id }}">{{ app_base_url }}/verify/{{ seal.id }}</a></div>
+          </div>
+          <h3>Embed on your app</h3>
+          <p class="muted small">This badge links back to the live verification page (so users can verify it themselves). The badge image is served by this app and reflects real verification status.</p>
+          <pre class="code">&lt;a href="{{ app_base_url }}/verify/{{ seal.id }}" target="_blank" rel="noopener"&gt;
+  &lt;img src="{{ app_base_url }}/embed/{{ seal.id }}.svg" alt="AI Code Review Verified Seal" /&gt;
+&lt;/a&gt;</pre>
+          <p class="muted small">You can also download the PNG seal for static placement, but always include the verification link next to it.</p>
+        {% else %}
+          <p class="muted">No seal issued. A seal is issued only after a passing review.</p>
+          <div class="placeholder-seal">
+            <div class="placeholder-inner">
+              <div class="ph-title">SEAL LOCKED</div>
+              <div class="ph-sub">Pass the security review to unlock</div>
+            </div>
+          </div>
+        {% endif %}
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-head">
+        <h2>Findings & recommended actions</h2>
+        <span class="muted small">{{ findings|length }} finding(s)</span>
+      </div>
+      {% if findings %}
+      <div class="findings">
+        {% for f in findings %}
+        <div class="finding">
+          <div class="finding-top">
+            <span class="pill sev sev-{{ f.severity }}">{{ f.severity }}</span>
+            <span class="cat">{{ f.category }}</span>
+            {% if f.file %}<span class="file mono">{{ f.file }}</span>{% endif %}
+          </div>
+          <p class="finding-msg">{{ f.message }}</p>
+          <p class="finding-rec"><strong>Recommended action:</strong> {{ f.recommendation }}</p>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="muted">No issues detected by automated checks. Consider manual review, tests, and dependency audits before release.</p>
+      {% endif %}
+    </section>
+
+    <section class="card">
+      <h2>Resubmit amended code</h2>
+      <ol class="steps">
+        <li>Fix the issues using the recommended actions above (prioritize critical/high).</li>
+        <li>Commit and push your amended code to the same GitHub PR or branch.</li>
+        <li>Click <strong>Resubmit / Re-run review</strong>. The app fetches the latest commit from GitHub and generates a new report.</li>
+        <li>When it passes, download the verified seal and place it on your app with the verification link.</li>
+      </ol>
+    </section>
+  </main>
+
+  <footer class="wrap footer">
+    <p>Automated review only. A passing seal means this commit passed the configured checks at review time; it is not a guarantee of security.</p>
+  </footer>
+</body>
+</html>

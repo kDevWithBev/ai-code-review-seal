@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Verify Seal - AI Code Review</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap nav">
+      <a class="brand" href="/"><span class="mark">◈</span> AI Code Review</a>
+      <nav class="links">
+        <a href="/">Reviews</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="breadcrumb"><a href="/">Home</a> / Verify</div>
+
+    <section class="card">
+      <p class="eyebrow">Public verification</p>
+      <h1>Verify a security seal</h1>
+      <p class="muted">This page confirms whether a seal was issued by this app and which repository/commit it belongs to. A copied image without a matching registry record will not verify.</p>
+
+      <div class="verify-result {{ 'ok' if result.valid else 'bad' }}">
+        {% if result.valid %}
+          <div class="verify-icon ok">✓</div>
+          <div>
+            <h2 class="verify-title">Verified — authentic seal</h2>
+            <p>{{ result.message }}</p>
+          </div>
+        {% else %}
+          <div class="verify-icon bad">✕</div>
+          <div>
+            <h2 class="verify-title">Not verified</h2>
+            <p>{{ result.reason }}</p>
+          </div>
+        {% endif %}
+      </div>
+
+      <div class="meta-list big">
+        <div><span class="k">Seal ID</span> <span class="mono">{{ seal_id }}</span></div>
+        {% if result.repo %}<div><span class="k">Repository</span> <span class="mono">{{ result.repo }}</span></div>{% endif %}
+        {% if result.commit %}<div><span class="k">Commit</span> <span class="mono">{{ result.commit }}</span></div>{% endif %}
+        {% if result.score is not none %}<div><span class="k">Score</span> <span>{{ result.score }}/100 (PASS)</span></div>{% endif %}
+        {% if result.issued_at %}<div><span class="k">Issued at</span> <span class="mono">{{ result.issued_at }}</span></div>{% endif %}
+        {% if result.review_id %}<div><span class="k">Review</span> <a class="mono" href="/reviews/{{ result.review_id }}">{{ result.review_id }}</a></div>{% endif %}
+      </div>
+
+      {% if result.valid %}
+      <div class="notice ok subtle">
+        <strong>What this means:</strong> The AI Code Review app recorded a passing automated security review for this exact commit. It does <em>not</em> mean the code is free of all vulnerabilities, and it does <em>not</em> apply to other commits.
+      </div>
+      {% else %}
+      <div class="notice warn">
+        <strong>What this means:</strong> This seal ID is not valid in this app's registry. Do not trust the seal. Ask the publisher for the correct verification link.
+      </div>
+      {% endif %}
+    </section>
+
+    <section class="card">
+      <h2>Verify by token</h2>
+      <p class="muted">If you have a signed seal token, paste it here to verify it cryptographically against the registry.</p>
+      <form id="token-form" class="form" onsubmit="return verifyToken(event)">
+        <label>Seal token
+          <input type="text" id="token_input" placeholder="Paste seal token" />
+        </label>
+        <button type="submit" class="btn">Verify token</button>
+      </form>
+      <pre class="code" id="token-result" style="display:none"></pre>
+      <div class="divider"></div>
+      <p class="muted small">API:</p>
+      <pre class="code">curl -X POST {{ app_base_url }}/api/verify-token -d "token=&lt;seal_token&gt;"</pre>
+    </section>
+<script>
+async function verifyToken(e){
+  e.preventDefault();
+  const token = document.getElementById('token_input').value.trim();
+  const out = document.getElementById('token-result');
+  if(!token) return false;
+  out.style.display='block';
+  out.textContent='Verifying...';
+  try{
+    const res = await fetch('/api/verify-token', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:'token='+encodeURIComponent(token)});
+    const data = await res.json();
+    out.textContent = JSON.stringify(data, null, 2);
+  }catch(err){
+    out.textContent = 'Verification failed: ' + err;
+  }
+  return false;
+}
+</script>
+  </main>
+
+  <footer class="wrap footer">
+    <p>Verification is performed against the app's signed seal registry.</p>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,390 @@
+import json
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from .config import APP_BASE_URL, REPORTS_DIR
+from .db import db, init_db
+from .github_client import (
+    GitHubError,
+    fetch_commit_files,
+    fetch_latest_commit_sha,
+    fetch_pr,
+    fetch_pr_files,
+    parse_github_input,
+)
+from .reporting import build_report_md
+from .reviewer import heuristic_review, llm_review, merge_reviews
+from .seal import (
+    decode_seal_token,
+    make_payload,
+    make_seal_token,
+    new_seal_id,
+    render_seal_image,
+    sign_payload,
+    verify_signature,
+)
+
+app = FastAPI(title="AI Code Review", description="GitHub code review with verifiable security seals")
+BASE = Path(__file__).resolve().parent.parent
+app.mount("/static", StaticFiles(directory=str(BASE / "static")), name="static")
+templates = Jinja2Templates(directory=str(BASE / "templates"))
+
+
+@app.on_event("startup")
+def _startup():
+    init_db()
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _row_to_dict(row) -> Dict[str, Any]:
+    if row is None:
+        return None
+    return dict(row)
+
+
+def _get_review(review_id: str) -> Dict[str, Any]:
+    with db() as conn:
+        row = conn.execute("SELECT * FROM reviews WHERE id = ?", (review_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Review not found")
+    return _row_to_dict(row)
+
+
+def _get_findings(review_id: str) -> List[Dict[str, Any]]:
+    with db() as conn:
+        rows = conn.execute("SELECT * FROM findings WHERE review_id = ? ORDER BY id", (review_id,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _get_seal_for_review(review_id: str) -> Optional[Dict[str, Any]]:
+    with db() as conn:
+        row = conn.execute("SELECT * FROM seals WHERE review_id = ? ORDER BY created_at DESC LIMIT 1", (review_id,)).fetchone()
+    return _row_to_dict(row) if row else None
+
+
+def _get_seal(seal_id: str) -> Optional[Dict[str, Any]]:
+    with db() as conn:
+        row = conn.execute("SELECT * FROM seals WHERE id = ?", (seal_id,)).fetchone()
+    return _row_to_dict(row) if row else None
+
+
+async def _run_review(owner: str, repo: str, pr_number: Optional[int], ref: Optional[str], parent_review_id: Optional[str] = None) -> str:
+    review_id = "rev_" + uuid.uuid4().hex[:12]
+    created = now_iso()
+
+    # resolve target
+    head_sha = None
+    files = []
+    if pr_number:
+        pr = await fetch_pr(owner, repo, pr_number)
+        head_sha = pr["head"]["sha"]
+        ref = pr["head"]["ref"]
+        files = await fetch_pr_files(owner, repo, pr_number)
+    else:
+        head_sha = await fetch_latest_commit_sha(owner, repo, ref)
+        files = await fetch_commit_files(owner, repo, head_sha)
+
+    # persist pending
+    with db() as conn:
+        conn.execute(
+            """INSERT INTO reviews (id, created_at, updated_at, repo_url, repo_owner, repo_name, pr_number, ref, head_sha, status, passed, score, summary, report_md, parent_review_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, 0, '', '', ?)""",
+            (review_id, created, created, f"https://github.com/{owner}/{repo}", owner, repo, pr_number, ref, head_sha, parent_review_id),
+        )
+
+    # analyze
+    heur = heuristic_review(files)
+    llm = await llm_review(files, heur)
+    result = merge_reviews(heur, llm)
+
+    # build report
+    review_row = {
+        "id": review_id,
+        "repo_owner": owner,
+        "repo_name": repo,
+        "pr_number": pr_number,
+        "ref": ref,
+        "head_sha": head_sha,
+        "passed": result["passed"],
+        "score": result["score"],
+        "summary": result["summary"],
+        "seal_id": None,
+    }
+    report_md = build_report_md(review_row, result["findings"])
+    report_path = REPORTS_DIR / f"{review_id}.md"
+    report_path.write_text(report_md, encoding="utf-8")
+
+    status = "passed" if result["passed"] else "failed"
+    with db() as conn:
+        conn.execute(
+            """UPDATE reviews SET updated_at=?, status=?, passed=?, score=?, summary=?, report_md=?, report_path=? WHERE id=?""",
+            (now_iso(), status, 1 if result["passed"] else 0, result["score"], result["summary"], report_md, str(report_path), review_id),
+        )
+        for f in result["findings"]:
+            conn.execute(
+                """INSERT INTO findings (review_id, severity, category, file, line, message, recommendation)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (review_id, f.get("severity", "info"), f.get("category", "general"), f.get("file"), f.get("line"), f.get("message", ""), f.get("recommendation", "")),
+            )
+
+    # issue seal if passed
+    if result["passed"]:
+        _issue_seal(review_id)
+
+    return review_id
+
+
+def _issue_seal(review_id: str) -> Optional[Dict[str, Any]]:
+    review = _get_review(review_id)
+    if not review.get("passed"):
+        return None
+    # one valid seal per review/commit; if exists return it
+    existing = _get_seal_for_review(review_id)
+    if existing:
+        return existing
+
+    seal_id = new_seal_id()
+    repo_full = f"{review['repo_owner']}/{review['repo_name']}"
+    payload = make_payload(
+        seal_id=seal_id,
+        review_id=review_id,
+        repo_full_name=repo_full,
+        head_sha=review.get("head_sha") or "",
+        score=int(review.get("score") or 0),
+    )
+    signature = sign_payload(payload)
+    token = make_seal_token(seal_id, payload, signature)
+    img_path = render_seal_image(
+        seal_id=seal_id,
+        repo_full_name=repo_full,
+        head_sha=review.get("head_sha") or "",
+        score=int(review.get("score") or 0),
+        issued_at=payload["issued_at"],
+    )
+
+    with db() as conn:
+        conn.execute(
+            """INSERT INTO seals (id, review_id, created_at, repo_full_name, head_sha, score, status, payload_json, signature, seal_token, image_path)
+               VALUES (?, ?, ?, ?, ?, ?, 'valid', ?, ?, ?, ?)""",
+            (seal_id, review_id, payload["issued_at"], repo_full, review.get("head_sha") or "", int(review.get("score") or 0),
+             json.dumps(payload, separators=(",", ":"), sort_keys=True), signature, token, str(img_path)),
+        )
+        conn.execute("UPDATE reviews SET seal_id=? WHERE id=?", (seal_id, review_id))
+        # update report to include seal
+        row = conn.execute("SELECT * FROM reviews WHERE id=?", (review_id,)).fetchone()
+        findings = conn.execute("SELECT * FROM findings WHERE review_id=? ORDER BY id", (review_id,)).fetchall()
+    review2 = dict(row)
+    report_md = build_report_md(review2, [dict(f) for f in findings])
+    report_path = REPORTS_DIR / f"{review_id}.md"
+    report_path.write_text(report_md, encoding="utf-8")
+    with db() as conn:
+        conn.execute("UPDATE reviews SET report_md=?, report_path=? WHERE id=?", (report_md, str(report_path), review_id))
+    return _get_seal(seal_id)
+
+
+@app.get("/", response_class=HTMLResponse)
+async def index(request: Request):
+    with db() as conn:
+        rows = conn.execute("SELECT * FROM reviews ORDER BY created_at DESC LIMIT 20").fetchall()
+    reviews = [dict(r) for r in rows]
+    return templates.TemplateResponse(request, "index.html", {"reviews": reviews, "app_base_url": APP_BASE_URL})
+
+
+@app.post("/review")
+async def create_review(repo_url: str = Form(...), pr_number: Optional[str] = Form(None), ref: Optional[str] = Form(None)):
+    pr_num = int(pr_number) if pr_number and str(pr_number).strip().isdigit() else None
+    ref_val = ref.strip() if ref and ref.strip() else None
+    try:
+        owner, repo, pr_from_url = parse_github_input(repo_url, pr_num)
+        pr_final = pr_from_url or pr_num
+        review_id = await _run_review(owner, repo, pr_final, ref_val, None)
+    except GitHubError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Review failed: {e}")
+    return RedirectResponse(url=f"/reviews/{review_id}", status_code=303)
+
+
+@app.post("/reviews/{review_id}/rerun")
+async def rerun_review(review_id: str):
+    review = _get_review(review_id)
+    try:
+        new_id = await _run_review(
+            review["repo_owner"], review["repo_name"], review.get("pr_number"), review.get("ref"), parent_review_id=review_id
+        )
+    except GitHubError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    # mark old as resubmitted
+    with db() as conn:
+        conn.execute("UPDATE reviews SET status='resubmitted', updated_at=? WHERE id=?", (now_iso(), review_id))
+    return RedirectResponse(url=f"/reviews/{new_id}", status_code=303)
+
+
+@app.get("/reviews/{review_id}", response_class=HTMLResponse)
+async def review_detail(request: Request, review_id: str):
+    review = _get_review(review_id)
+    findings = _get_findings(review_id)
+    seal = _get_seal_for_review(review_id)
+    # group counts
+    counts: Dict[str, int] = {}
+    for f in findings:
+        counts[f["severity"]] = counts.get(f["severity"], 0) + 1
+    verification = None
+    if seal:
+        verification = {
+            "valid": True,
+            "url": f"{APP_BASE_URL}/verify/{seal['id']}",
+        }
+    return templates.TemplateResponse(request, "review.html", {
+        "review": review,
+        "findings": findings,
+        "seal": seal,
+        "counts": counts,
+        "verification": verification,
+        "app_base_url": APP_BASE_URL,
+    })
+
+
+@app.get("/reviews/{review_id}/report.md")
+async def download_report(review_id: str):
+    review = _get_review(review_id)
+    path = review.get("report_path")
+    if not path or not Path(path).exists():
+        # regenerate
+        findings = _get_findings(review_id)
+        report_md = build_report_md(review, findings)
+        p = REPORTS_DIR / f"{review_id}.md"
+        p.write_text(report_md, encoding="utf-8")
+        path = str(p)
+    return FileResponse(path, media_type="text/markdown", filename=f"{review_id}-code-review-report.md")
+
+
+@app.get("/seal/{seal_id}/download")
+async def download_seal(seal_id: str):
+    seal = _get_seal(seal_id)
+    if not seal:
+        raise HTTPException(status_code=404, detail="Seal not found")
+    path = seal.get("image_path")
+    if not path or not Path(path).exists():
+        raise HTTPException(status_code=404, detail="Seal image not found")
+    return FileResponse(path, media_type="image/png", filename=f"{seal_id}.png")
+
+
+@app.get("/seal/{seal_id}/token")
+async def seal_token(seal_id: str):
+    seal = _get_seal(seal_id)
+    if not seal:
+        raise HTTPException(status_code=404, detail="Seal not found")
+    return {"seal_id": seal_id, "token": seal["seal_token"], "verify_url": f"{APP_BASE_URL}/verify/{seal_id}"}
+
+
+@app.get("/verify/{seal_id}", response_class=HTMLResponse)
+async def verify_page(request: Request, seal_id: str):
+    result = _verify_seal_id(seal_id)
+    return templates.TemplateResponse(request, "verify.html", {"result": result, "seal_id": seal_id, "app_base_url": APP_BASE_URL})
+
+
+@app.get("/api/verify/{seal_id}")
+async def verify_api(seal_id: str):
+    return _verify_seal_id(seal_id)
+
+
+@app.post("/api/verify-token")
+async def verify_token_api(token: str = Form(...)):
+    try:
+        decoded = decode_seal_token(token)
+        seal_id = decoded.get("seal_id")
+        payload = decoded.get("p")
+        sig = decoded.get("s")
+        if not seal_id or not payload or not sig:
+            return {"valid": False, "reason": "Malformed token"}
+        # signature check
+        if not verify_signature(payload, sig):
+            return {"valid": False, "reason": "Invalid signature (token was tampered with or not issued by this app)"}
+        # record check
+        seal = _get_seal(seal_id)
+        if not seal:
+            return {"valid": False, "reason": "Seal not found in registry"}
+        if seal.get("status") != "valid":
+            return {"valid": False, "reason": f"Seal status is {seal.get('status')}"}
+        # payload must match stored
+        stored_payload = json.loads(seal["payload_json"])
+        if stored_payload != payload:
+            return {"valid": False, "reason": "Token payload does not match issued seal record"}
+        # commit must still match latest? no - seal is bound to a specific commit.
+        return {
+            "valid": True,
+            "seal_id": seal_id,
+            "repo": payload.get("repo"),
+            "commit": payload.get("commit"),
+            "score": payload.get("score"),
+            "issued_at": payload.get("issued_at"),
+            "message": "Seal is authentic and was issued by this app for the listed commit.",
+        }
+    except Exception:
+        return {"valid": False, "reason": "Invalid or corrupted token"}
+
+
+def _verify_seal_id(seal_id: str) -> Dict[str, Any]:
+    seal = _get_seal(seal_id)
+    if not seal:
+        return {"valid": False, "seal_id": seal_id, "reason": "Seal not found. It was not issued by this app or the ID is incorrect."}
+    payload = json.loads(seal["payload_json"])
+    sig_ok = verify_signature(payload, seal["signature"])
+    if not sig_ok:
+        return {"valid": False, "seal_id": seal_id, "reason": "Stored seal signature is invalid (record corrupted)."}
+    if seal.get("status") != "valid":
+        return {"valid": False, "seal_id": seal_id, "reason": f"Seal status is {seal.get('status')}."}
+    review = _get_review(seal["review_id"])
+    return {
+        "valid": True,
+        "seal_id": seal_id,
+        "repo": seal.get("repo_full_name"),
+        "commit": seal.get("head_sha"),
+        "score": seal.get("score"),
+        "issued_at": seal.get("created_at"),
+        "review_id": seal.get("review_id"),
+        "review_passed": bool(review.get("passed")),
+        "verify_url": f"{APP_BASE_URL}/verify/{seal_id}",
+        "message": "Authentic seal. This commit passed the automated security code review on this app.",
+    }
+
+
+@app.get("/embed/{seal_id}.svg")
+async def seal_embed_svg(seal_id: str):
+    """Embeddable badge that shows status; the badge links back to verification."""
+    result = _verify_seal_id(seal_id)
+    ok = result.get("valid")
+    label = "security review"
+    status = "VERIFIED PASS" if ok else "NOT VERIFIED"
+    color = "#2ea44f" if ok else "#b42318"
+    # simple SVG badge
+    svg = f'''<svg xmlns="http://www.w3.org/2000/svg" width="240" height="34" role="img" aria-label="{label}: {status}">
+  <linearGradient id="b" x2="0" y2="100%"><stop offset="0" stop-color="#fff" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient>
+  <mask id="a"><rect width="240" height="34" rx="6" fill="#fff"/></mask>
+  <g mask="url(#a)">
+    <rect width="120" height="34" fill="#2b2b2b"/>
+    <rect x="120" width="120" height="34" fill="{color}"/>
+    <rect width="240" height="34" fill="url(#b)"/>
+  </g>
+  <g fill="#fff" text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="12">
+    <text x="60" y="22">{label}</text>
+    <text x="180" y="22">{status}</text>
+  </g>
+</svg>'''
+    return HTMLResponse(content=svg, media_type="image/svg+xml")
+
+
+@app.get("/health")
+async def health():
+    return {"ok": True}
