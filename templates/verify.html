@@ -52,6 +52,13 @@
       </div>
 
       {% if result.valid %}
+      <div class="seal-box" style="margin-top:16px">
+        <img src="/seal/{{ seal_id }}/download" alt="Verified official seal" class="seal-img" />
+        <p class="muted small" style="margin-top:10px"><a class="btn" href="/seal/{{ seal_id }}/download">Download seal PNG</a></p>
+      </div>
+      {% endif %}
+
+      {% if result.valid %}
       <div class="notice ok subtle">
         <strong>What this means:</strong> This is an authentic official seal issued by this app for a passing <strong>paid LLM-assisted</strong> security review of this exact commit. It does <em>not</em> mean the code is free of all vulnerabilities, and it does <em>not</em> apply to other commits.
       </div>

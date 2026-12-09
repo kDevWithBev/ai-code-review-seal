@@ -265,6 +265,9 @@ async def _run_review(
         except LLMReviewError as e:
             raise GitHubError(str(e))
     result = merge_reviews(heur, llm)
+    if mode == "llm" and llm is None:
+        # Should not happen when configured; keep explicit.
+        raise GitHubError("Paid LLM review did not produce an LLM result. Check LLM configuration.")
 
     seal_eligible = 1 if mode == "llm" else 0
     passed = bool(result["passed"])
