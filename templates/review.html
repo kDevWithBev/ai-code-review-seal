@@ -3,15 +3,17 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Review {{ review.id }} - AI Code Review</title>
+  <title>Review {{ review.id }} - vibecodechkr</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="wrap nav">
-      <a class="brand" href="/"><span class="mark">◈</span> AI Code Review</a>
+      <a class="brand" href="/"><img src="/static/icon.svg" alt="" class="brand-icon" /> vibecodechkr</a>
       <nav class="links">
         <a href="/">Reviews</a>
+        <a href="/legal">Terms & Privacy</a>
       </nav>
     </div>
   </header>
@@ -176,7 +178,7 @@
   </main>
 
   <footer class="wrap footer">
-    <p>Automated review only. A passing official seal means this commit passed the configured paid LLM review checks at review time; it is not a guarantee of security.</p>
+    <p>vibecodechkr automated review only. No guarantees. A passing official seal means this commit passed the configured paid LLM review checks at review time. <a href="/legal">Terms & Privacy</a></p>
   </footer>
 </body>
 </html>

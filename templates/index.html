@@ -3,25 +3,38 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>AI Code Review</title>
+    <title>vibecodechkr</title>
+  <meta name="description" content="vibecodechkr — GitHub code security reviews with actionable reports and official verifiable seals." />
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="wrap nav">
-      <a class="brand" href="/"><span class="mark">◈</span> AI Code Review</a>
+      <a class="brand" href="/"><img src="/static/icon.svg" alt="" class="brand-icon" /> vibecodechkr</a>
       <nav class="links">
         <a href="/">Reviews</a>
         <a href="#verify" class="muted-link">Verify a seal</a>
+        <a href="/legal" class="muted-link">Terms & Privacy</a>
       </nav>
     </div>
   </header>
 
   <main class="wrap">
-    <section class="hero">
-      <p class="eyebrow">GitHub security review</p>
-      <h1>Review code. Fix issues. Earn an official seal.</h1>
-      <p class="lede">Run a free automated scan for quick feedback, or request a paid LLM-assisted review for deeper analysis and an official verifiable seal when the code passes.</p>
+    <section class="hero hero-split">
+      <div>
+        <p class="eyebrow">GitHub security review</p>
+        <h1>Check your code before it ships.</h1>
+        <p class="lede">vibecodechkr scans GitHub repos and PRs, gives clear fix-it recommendations, and issues an <strong>official verifiable seal</strong> when a paid LLM review passes.</p>
+        <div class="hero-pills">
+          <span class="hero-pill">GitHub-based</span>
+          <span class="hero-pill">Actionable .md report</span>
+          <span class="hero-pill">Verifiable seal</span>
+        </div>
+      </div>
+      <div class="hero-mark" aria-hidden="true">
+        <img src="/static/icon.svg" alt="" />
+      </div>
     </section>
 
     <section class="grid two">
@@ -64,9 +77,21 @@
 
           <div class="actions">
             <button type="button" class="btn" id="estimate-btn">Estimate LLM cost</button>
-            <button type="submit" class="btn primary">Run review</button>
+            <button type="submit" class="btn primary" id="submit-btn">Run review</button>
           </div>
           <div id="estimate-result" class="estimate" style="display:none"></div>
+
+          <div class="consent-box">
+            <label class="consent">
+              <input type="checkbox" id="agree_terms" required />
+              <span>I agree to the <a href="/legal" target="_blank" rel="noopener">Terms of Service</a>. I understand vibecodechkr makes no promises or security guarantees.</span>
+            </label>
+            <label class="consent">
+              <input type="checkbox" id="agree_privacy" required />
+              <span>I agree to the <a href="/legal" target="_blank" rel="noopener">Privacy Policy</a>. I understand code/diffs are fetched for review; we do not store or copy source code, but LLM providers may or may not store data (we try to use private models when possible).</span>
+            </label>
+          </div>
+
           <p class="hint">Free scans run with no inference API. LLM reviews require server LLM configuration and billing authorization. {% if not llm_available %}<strong>LLM review is not currently configured on this server.</strong>{% endif %}</p>
         </form>
       </div>
@@ -120,7 +145,7 @@ token=&lt;seal_token&gt;</pre>
   </main>
 
   <footer class="wrap footer">
-    <p>Free scans provide automated heuristic feedback. Official seals are issued only for passing paid LLM reviews and are bound to a specific commit.</p>
+    <p>vibecodechkr provides automated feedback with no guarantees. Official seals are issued only for passing paid LLM reviews and are bound to a specific commit. <a href="/legal">Terms & Privacy</a></p>
   </footer>
 
 <script>

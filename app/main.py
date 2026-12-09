@@ -478,6 +478,11 @@ async def seal_embed_svg(seal_id: str):
     return HTMLResponse(content=svg, media_type="image/svg+xml")
 
 
+@app.get("/legal", response_class=HTMLResponse)
+async def legal(request: Request):
+    return templates.TemplateResponse(request, "legal.html", {"app_base_url": APP_BASE_URL})
+
+
 @app.get("/health")
 async def health():
     return {"ok": True}

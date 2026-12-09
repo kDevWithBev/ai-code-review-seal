@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="vibecodechkr icon">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#16a34a"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="16" fill="#121a17"/>
+  <rect x="4" y="4" width="56" height="56" rx="16" fill="none" stroke="#2a3a34" stroke-width="1.5"/>
+  <!-- code brackets -->
+  <path d="M22 22 L14 32 L22 42" fill="none" stroke="#7dd3a8" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M42 22 L50 32 L42 42" fill="none" stroke="#7dd3a8" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M35 20 L29 44" fill="none" stroke="#3f5f52" stroke-width="2.6" stroke-linecap="round"/>
+  <!-- verified check badge -->
+  <circle cx="43" cy="43" r="10" fill="url(#g)"/>
+  <circle cx="43" cy="43" r="10" fill="none" stroke="#0f1a16" stroke-width="2"/>
+  <path d="M38.5 43 L41.8 46.3 L48 39.8" fill="none" stroke="#0b1a12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
