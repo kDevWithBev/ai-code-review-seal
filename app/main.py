@@ -309,12 +309,13 @@ async def rerun_review(review_id: str, mode: Optional[str] = Form(None), billing
     return RedirectResponse(url=f"/reviews/{new_id}", status_code=303)
 
 
-def _estimate_payload(owner, repo, pr_number, ref, head_sha, files):
+def _estimate_payload(owner, repo, pr_number, ref, head_sha, files, eth_usd: float | None = None):
     single = estimate_llm_cost(files)
     bundle_reviews = LLM_BUNDLE_REVIEWS
     subtotal = round(single["estimated_total_usd"] * bundle_reviews, 6)
     from .payments import apply_fees
     priced = apply_fees(subtotal)
+    eth_amount = (priced["total_usd"] / eth_usd) if eth_usd and eth_usd > 0 else None
     return {
         "repo": f"{owner}/{repo}",
         "ref": ref,
@@ -333,6 +334,10 @@ def _estimate_payload(owner, repo, pr_number, ref, head_sha, files):
         "fee_percent": priced["fee_percent"],
         "flat_fee_usd": priced["flat_fee_usd"],
         "estimated_total_usd": priced["total_usd"],
+        "eth_usd": eth_usd,
+        "estimated_total_eth": round(eth_amount, 8) if eth_amount else None,
+        "payment_currency": "ETH",
+        "payment_chain": ETH_CHAIN_NAME,
         "model": single.get("model"),
         "files_included": single.get("files_included"),
         "files_considered": single.get("files_considered"),
@@ -355,7 +360,13 @@ async def estimate(
         owner, repo, pr_from_url = parse_github_input(repo_url, pr_num)
         pr_final = pr_from_url or pr_num
         head_sha, resolved_ref, files = await _resolve_target(owner, repo, pr_final, ref_val)
-        return _estimate_payload(owner, repo, pr_final, resolved_ref, head_sha, files)
+        eth_usd = None
+        try:
+            from .payments import fetch_eth_usd_price
+            eth_usd = await fetch_eth_usd_price()
+        except Exception:
+            eth_usd = None
+        return _estimate_payload(owner, repo, pr_final, resolved_ref, head_sha, files, eth_usd=eth_usd)
     except GitHubError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -376,8 +387,11 @@ async def create_quote(
         owner, repo, pr_from_url = parse_github_input(repo_url, pr_num)
         pr_final = pr_from_url or pr_num
         head_sha, resolved_ref, files = await _resolve_target(owner, repo, pr_final, ref_val)
-        est = _estimate_payload(owner, repo, pr_final, resolved_ref, head_sha, files)
-        quote = await build_quote(float(est["subtotal_usd"]))
+        from .payments import fetch_eth_usd_price
+        eth_usd = await fetch_eth_usd_price()
+        est = _estimate_payload(owner, repo, pr_final, resolved_ref, head_sha, files, eth_usd=eth_usd)
+        # quote is based on LLM/API bundle cost; service + network/ops fees are added by build_quote/apply_fees
+        quote = await build_quote(float(est["llm_cost_usd"]))
         quote_id = "q_" + uuid.uuid4().hex[:16]
         with db() as conn:
             conn.execute(

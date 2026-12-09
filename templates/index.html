@@ -283,13 +283,15 @@ document.getElementById('estimate-btn').addEventListener('click', async () => {
     const res = await fetch('/estimate', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body});
     const data = await res.json();
     if(!res.ok){ out.textContent = 'Estimate failed: ' + (data.detail || JSON.stringify(data)); return; }
-    out.innerHTML = '<strong>Estimated LLM bundle cost:</strong> $' + data.total_usd + ' USD' +
+    const ethLine = (data.estimated_total_eth != null) ? ('<strong>Estimated total: ' + data.estimated_total_eth + ' ETH</strong> <span class="muted">(≈ $' + data.total_usd + ' USD)</span>') : ('<strong>Estimated total: $' + data.total_usd + ' USD</strong> <span class="muted">(ETH amount quoted at payment time)</span>');
+    out.innerHTML = ethLine +
       '<div class="muted small" style="margin-top:6px">' +
+      'Pay in ETH on ' + (data.payment_chain || 'Base') + '. USD is a reference only.<br/>' +
       'Bundle: ' + data.bundle_reviews + ' LLM reviews (initial + ' + Math.max(0, (data.bundle_reviews||1)-1) + ' re-reviews).<br/>' +
       'Model: ' + data.model + ' · Files in context: ' + data.files_included + '/' + data.files_considered +
       ' · Est. tokens in/out (per review): ' + data.estimated_input_tokens + '/' + data.estimated_output_tokens +
       '<br/>LLM/API estimate: $' + (data.llm_cost_usd ?? data.subtotal_usd) + ' · Service fee: $' + (data.service_fee_usd ?? 0) + ' · Network/ops + % fee: $' + data.fee_usd + ' (flat $' + data.flat_fee_usd + ' + ' + data.fee_percent + '%)' +
-      '<br/><strong>Total: $' + data.total_usd + ' USD</strong> · Commit: ' + (data.commit || '').slice(0,12) +
+      '<br/>Reference total: $' + data.total_usd + ' USD' + (data.eth_usd ? (' @ $' + data.eth_usd + '/ETH') : '') + ' · Commit: ' + (data.commit || '').slice(0,12) +
       '<br/>' + (data.note || '') +
       '</div>';
   }catch(err){
@@ -310,7 +312,7 @@ payBtn.addEventListener('click', async () => {
     const qres = await fetch('/quote', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body});
     const quote = await qres.json();
     if(!qres.ok){ payResult.textContent = 'Quote failed: ' + (quote.detail || JSON.stringify(quote)); return; }
-    payResult.innerHTML = 'Quote created. Bundle: ' + quote.bundle_reviews + ' reviews. Total: $' + quote.total_usd + ' USD (~' + quote.payment.amount_eth + ' ETH on ' + (quote.payment.chain_name || 'selected chain') + ').<br/>Includes service fee + LLM/API estimate + network/ops fees. Requesting wallet transaction...';
+    payResult.innerHTML = 'Quote created. Pay <strong>' + quote.payment.amount_eth + ' ETH</strong> on ' + (quote.payment.chain_name || 'selected chain') + ' (≈ $' + quote.total_usd + ' USD).<br/>Bundle: ' + quote.bundle_reviews + ' reviews. Includes service fee + LLM/API estimate + network/ops fees.<br/>Requesting wallet transaction...';
 
     // ensure chain
     const chainHex = '0x' + CHAIN_ID.toString(16);
