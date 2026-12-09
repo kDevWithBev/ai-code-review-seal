@@ -25,7 +25,9 @@ def _add(findings: List[Finding], **kw):
 SECRET_PATTERNS = [
     (r"AKIA[0-9A-Z]{16}", "Possible AWS access key committed"),
     (r"-----BEGIN (?:RSA|EC|OPENSSH|DSA) PRIVATE KEY-----", "Private key committed"),
-    (r"(?i)(api[_-]?key|secret|token|password)\s*[:=]\s*['\"][^'\"]{8,}['\"]", "Hardcoded secret or credential"),
+    # value must look like a secret literal (no spaces/quotes-concat), not code constructing a string
+    (r"(?i)(?:api[_-]?key|secret|password|access[_-]?token|auth[_-]?token)\s*[:=]\s*['\"][A-Za-z0-9_\-./+=]{8,}['\"]", "Hardcoded secret or credential"),
+    (r"(?i)bearer\s+[A-Za-z0-9_\-.]{16,}", "Hardcoded bearer token"),
     (r"ghp_[A-Za-z0-9]{20,}", "GitHub token committed"),
     (r"sk-[A-Za-z0-9]{20,}", "API secret key committed"),
 ]
@@ -42,9 +44,9 @@ DANGEROUS_PATTERNS = [
     (r"(?i)SELECT\s+.+\s+FROM\s+.+\+|f\"SELECT|\"SELECT .*\"\s*\+", "Possible SQL string concatenation"),
     (r"verify\s*=\s*False", "TLS verification disabled"),
     (r"rejectUnauthorized\s*:\s*false", "TLS verification disabled"),
-    (r"(?i)CORS\(|AllowAllOrigins|allow_origins\s*=\s*\[\s*['\"]\*['\"]\s*\]", "Overly permissive CORS policy"),
+    (r"(?i)allow_origins\s*=\s*\[\s*['\"]\*['\"]\s*\]|AllowAllOrigins", "Overly permissive CORS policy"),
     (r"DEBUG\s*=\s*True", "Debug mode enabled (may leak sensitive info)"),
-    (r"0\.0\.0\.0", "Service bound to all interfaces; confirm this is intended"),
+    (r"\b0\.0\.0\.0\b", "Service bound to all interfaces; confirm this is intended"),
 ]
 
 QUALITY_PATTERNS = [
@@ -67,8 +69,13 @@ def _scan_patch(patch: str, filename: str) -> List[Finding]:
     if not added.strip():
         return findings
 
+    # The reviewer's own pattern definitions contain example signatures; don't flag them as live secrets/sinks.
+    is_self = filename.endswith("app/reviewer.py")
+
     for pattern, msg in SECRET_PATTERNS:
         for m in re.finditer(pattern, added):
+            if is_self:
+                continue
             snippet = m.group(0)
             masked = snippet[:6] + "..." if len(snippet) > 10 else "***"
             _add(findings, severity="critical", category="secrets", file=filename, line=None,
@@ -76,11 +83,18 @@ def _scan_patch(patch: str, filename: str) -> List[Finding]:
                  recommendation="Remove the secret from code/history, rotate it immediately, and load it from a secret manager or environment variable.")
     for pattern, msg in DANGEROUS_PATTERNS:
         if re.search(pattern, added):
+            if is_self:
+                continue
             sev = "high"
             if "SQL" in msg or "command injection" in msg or "deserialization" in msg or "XSS" in msg:
                 sev = "critical"
             if "Debug mode" in msg or "0.0.0.0" in msg or "CORS" in msg:
                 sev = "medium"
+            # Binding to 0.0.0.0 is expected inside containers/hosting platforms.
+            if "all interfaces" in msg.lower():
+                base = filename.rsplit("/", 1)[-1]
+                if base in ("Dockerfile", "render.yaml", "render.yml", "README.md"):
+                    sev = "info"
             _add(findings, severity=sev, category="security", file=filename, line=None,
                  message=msg,
                  recommendation=_recommendation_for(msg))
