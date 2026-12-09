@@ -351,14 +351,18 @@ def _extract_openai_responses_text(data: Dict[str, Any]) -> str:
     return ""
 
 
+class LLMReviewError(Exception):
+    pass
+
+
 async def llm_review(files: List[Dict[str, Any]], heuristic: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Optional: refine with an OpenAI-compatible model or Flovia. Returns None if not configured or fails."""
+    """Run LLM-assisted review. Raises LLMReviewError when configured but the LLM call fails."""
     if not LLM_API_KEY:
         return None
 
     patch_text, _included = _build_llm_patch_payload(files)
     if not patch_text:
-        return None
+        return {"summary": "No reviewable diff text was available for LLM review.", "findings": [], "engine": "llm"}
 
     system = (
         "You are a strict application security code reviewer. "
@@ -394,9 +398,20 @@ async def llm_review(files: List[Dict[str, Any]], heuristic: Dict[str, Any]) -> 
                     json=payload,
                 )
                 if r.status_code >= 400:
-                    return None
+                    detail = ""
+                    try:
+                        err = r.json()
+                        detail = err.get("error", {}).get("message") or err.get("detail") or err.get("message") or ""
+                    except Exception:
+                        detail = (r.text or "")[:200]
+                    raise LLMReviewError(f"Flovia LLM request failed (HTTP {r.status_code}). {detail}".strip())
                 data = r.json()
                 content = _extract_openai_responses_text(data)
+                if not content:
+                    # may be pending/unknown/incomplete response shape
+                    status = data.get("status")
+                    gcode = data.get("generation_code") or data.get("error", {}).get("code")
+                    raise LLMReviewError(f"Flovia LLM response did not contain review text (status={status}, code={gcode}).")
             else:
                 r = await client.post(
                     f"{LLM_API_BASE.rstrip('/')}/chat/completions",
@@ -412,11 +427,19 @@ async def llm_review(files: List[Dict[str, Any]], heuristic: Dict[str, Any]) -> 
                     },
                 )
                 if r.status_code >= 400:
-                    return None
+                    detail = ""
+                    try:
+                        err = r.json()
+                        detail = err.get("error", {}).get("message") or err.get("detail") or err.get("message") or ""
+                    except Exception:
+                        detail = (r.text or "")[:200]
+                    raise LLMReviewError(f"LLM request failed (HTTP {r.status_code}). {detail}".strip())
                 data = r.json()
                 content = data["choices"][0]["message"]["content"]
-    except Exception:
-        return None
+    except LLMReviewError:
+        raise
+    except Exception as e:
+        raise LLMReviewError(f"LLM review failed: {e.__class__.__name__}")
 
     import json
     try:

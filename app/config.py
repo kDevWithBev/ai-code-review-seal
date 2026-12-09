@@ -15,7 +15,8 @@ GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 # Flovia-friendly aliases are supported (FLOVIA_*).
 LLM_API_BASE = os.environ.get("LLM_API_BASE") or os.environ.get("FLOVIA_API_BASE") or "https://api.openai.com/v1"
 LLM_API_KEY = os.environ.get("LLM_API_KEY") or os.environ.get("FLOVIA_API_KEY") or ""
-LLM_MODEL = os.environ.get("LLM_MODEL") or os.environ.get("FLOVIA_MODEL") or "gpt-4o-mini"
+_default_model = "gpt-6-luna" if (os.environ.get("FLOVIA_API_KEY") or "api.flovia.dev" in (os.environ.get("FLOVIA_API_BASE") or os.environ.get("LLM_API_BASE") or "").lower()) else "gpt-4o-mini"
+LLM_MODEL = os.environ.get("LLM_MODEL") or os.environ.get("FLOVIA_MODEL") or _default_model
 
 # Cost estimation (USD). Defaults are rough and should be set to real pricing.
 LLM_INPUT_COST_PER_1M = float(os.environ.get("LLM_INPUT_COST_PER_1M", "0.15"))

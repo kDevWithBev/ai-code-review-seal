@@ -30,7 +30,7 @@ from .github_client import (
     parse_github_input,
 )
 from .reporting import build_report_md
-from .reviewer import estimate_llm_cost, heuristic_review, llm_review, merge_reviews
+from .reviewer import estimate_llm_cost, heuristic_review, llm_review, merge_reviews, LLMReviewError
 from .payments import PaymentError, build_quote, normalize_address, verify_eth_payment
 from .seal import (
     decode_seal_token,
@@ -258,7 +258,12 @@ async def _run_review(
         )
 
     heur = heuristic_review(files)
-    llm = await llm_review(files, heur) if mode == "llm" else None
+    llm = None
+    if mode == "llm":
+        try:
+            llm = await llm_review(files, heur)
+        except LLMReviewError as e:
+            raise GitHubError(str(e))
     result = merge_reviews(heur, llm)
 
     seal_eligible = 1 if mode == "llm" else 0
