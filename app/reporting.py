@@ -13,7 +13,10 @@ def build_report_md(review: Dict[str, Any], findings: List[Dict[str, Any]]) -> s
     ref_line = f"- Ref: `{review.get('ref')}`\n" if review.get("ref") else ""
     head = review.get("head_sha") or "N/A"
     passed = "PASS" if review.get("passed") else "FAIL"
-    seal_line = f"- Seal ID: `{review.get('seal_id')}`\n" if review.get("seal_id") else "- Seal: not issued (review did not pass)\n"
+    mode = review.get("mode") or "free"
+    mode_label = "Paid LLM review (official seal eligible)" if mode == "llm" else "Free automated scan (no official seal)"
+    seal_id = review.get("seal_id")
+    seal_line = f"- Seal ID: `{seal_id}` (official, LLM-verified)\n" if seal_id else "- Seal: not issued\n"
 
     lines = []
     lines.append(f"# AI Code Review Report")
@@ -21,10 +24,11 @@ def build_report_md(review: Dict[str, Any], findings: List[Dict[str, Any]]) -> s
     lines.append(f"**Repository:** `{repo}`  ")
     lines.append(f"**Commit:** `{head}`  ")
     lines.append(f"**Reviewed at:** {now}  ")
+    lines.append(f"**Review type:** {mode_label}  ")
     lines.append(f"**Result:** **{passed}** (score {review.get('score', 0)}/100)")
     lines.append("")
     lines.append("## Scope")
-    lines.append(f"- Source: GitHub")
+    lines.append("- Source: GitHub")
     if pr_line:
         lines.append(pr_line.rstrip())
     if ref_line:
@@ -32,6 +36,19 @@ def build_report_md(review: Dict[str, Any], findings: List[Dict[str, Any]]) -> s
     lines.append(f"- Review ID: `{review['id']}`")
     lines.append(seal_line.rstrip())
     lines.append("")
+
+    cost = review.get("cost_estimate")
+    if cost:
+        lines.append("## LLM review cost estimate")
+        lines.append(f"- Model: `{cost.get('model')}`")
+        lines.append(f"- Files included in LLM context: {cost.get('files_included')} / {cost.get('files_considered')}")
+        lines.append(f"- Estimated input tokens: {cost.get('estimated_input_tokens')}")
+        lines.append(f"- Estimated output tokens: {cost.get('estimated_output_tokens')}")
+        lines.append(f"- Estimated API cost: ${cost.get('estimated_api_cost_usd')}")
+        lines.append(f"- Estimated total (incl. service margin): **${cost.get('estimated_total_usd')} USD**")
+        lines.append(f"- Note: {cost.get('note')}")
+        lines.append("")
+
     lines.append("## Summary")
     lines.append(review.get("summary") or "No summary.")
     lines.append("")
@@ -46,7 +63,6 @@ def build_report_md(review: Dict[str, Any], findings: List[Dict[str, Any]]) -> s
         lines.append("|---|---|---|---|---|")
         for f in findings:
             file = f.get("file") or "-"
-            # escape pipes
             msg = (f.get("message") or "").replace("|", "\\|").replace("\n", " ")
             rec = (f.get("recommendation") or "").replace("|", "\\|").replace("\n", " ")
             lines.append(f"| {_sev_badge(f.get('severity','info'))} | {f.get('category','')} | `{file}` | {msg} | {rec} |")
@@ -58,18 +74,25 @@ def build_report_md(review: Dict[str, Any], findings: List[Dict[str, Any]]) -> s
                 lines.append(f"{i}. **[{f.get('severity','').upper()}] {f.get('file') or 'repo'}** — {f.get('message')} ")
                 lines.append(f"   - Action: {f.get('recommendation')}")
         else:
-            lines.append("- No critical/high blockers. Address medium/low items and re-run review for a clean pass.")
+            lines.append("- No critical/high blockers. Address medium/low items and re-run the review.")
 
     lines.append("")
     lines.append("## How to resubmit")
     lines.append("1. Apply the recommended actions above.")
     lines.append("2. Push your fixes to the same GitHub PR/branch.")
     lines.append("3. In the app, open this review and click **Resubmit / Re-run review** to scan the latest commit.")
-    lines.append("4. When the review passes (no critical/high issues, score >= 80), a verified seal is issued.")
+    if mode == "llm":
+        lines.append("4. When this paid LLM review passes (no critical/high issues, score >= 80), an official verified seal is issued.")
+    else:
+        lines.append("4. Free scans do not issue the official seal. Use the **Paid LLM review** option for an official verifiable seal.")
+
     lines.append("")
     lines.append("## Verification")
-    lines.append("If a seal was issued, its authenticity can be verified on the app's Verify page using the Seal ID or the verification link embedded in the seal. The seal image alone is not proof; verification requires the signed seal record held by the app.")
+    if seal_id:
+        lines.append("This review issued an official seal. Verify it on the app's Verify page using the Seal ID or the verification link embedded in the seal. The seal image alone is not proof; verification requires the signed seal record held by the app.")
+    else:
+        lines.append("No official seal was issued for this review. Official seals are issued only for passing paid LLM reviews.")
     lines.append("")
     lines.append("---")
-    lines.append("_This automated review assists with security checks but does not guarantee the absence of vulnerabilities._")
+    lines.append("_Automated review assists with security checks but does not guarantee the absence of vulnerabilities._")
     return "\n".join(lines) + "\n"

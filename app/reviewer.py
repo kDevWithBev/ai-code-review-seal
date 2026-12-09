@@ -1,8 +1,18 @@
+import math
 import re
 from dataclasses import dataclass, asdict
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import httpx
-from .config import LLM_API_BASE, LLM_API_KEY, LLM_MODEL
+from .config import (
+    LLM_API_BASE,
+    LLM_API_KEY,
+    LLM_MODEL,
+    LLM_INPUT_COST_PER_1M,
+    LLM_OUTPUT_COST_PER_1M,
+    LLM_ESTIMATED_OUTPUT_TOKENS,
+    LLM_SERVICE_MARKUP_PERCENT,
+    LLM_MIN_CHARGE_USD,
+)
 
 
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
@@ -22,100 +32,83 @@ def _add(findings: List[Finding], **kw):
     findings.append(Finding(**kw))
 
 
+# Secret patterns focus on high-confidence literals.
 SECRET_PATTERNS = [
-    (r"AKIA[0-9A-Z]{16}", "Possible AWS access key committed"),
-    (r"-----BEGIN (?:RSA|EC|OPENSSH|DSA) PRIVATE KEY-----", "Private key committed"),
-    # value must look like a secret literal (no spaces/quotes-concat), not code constructing a string
-    (r"(?i)(?:api[_-]?key|secret|password|access[_-]?token|auth[_-]?token)\s*[:=]\s*['\"][A-Za-z0-9_\-./+=]{8,}['\"]", "Hardcoded secret or credential"),
-    (r"(?i)bearer\s+[A-Za-z0-9_\-.]{16,}", "Hardcoded bearer token"),
-    (r"ghp_[A-Za-z0-9]{20,}", "GitHub token committed"),
-    (r"sk-[A-Za-z0-9]{20,}", "API secret key committed"),
+    (r"AKIA[0-9A-Z]{16}", "Possible AWS access key committed", "critical"),
+    (r"-----BEGIN (?:RSA|EC|OPENSSH|DSA) PRIVATE KEY-----", "Private key committed", "critical"),
+    (r"(?i)(?:api[_-]?key|secret|password|access[_-]?token|auth[_-]?token)\s*[:=]\s*['\"](?!<|YOUR_|REPLACE_|CHANGEME|EXAMPLE|DUMMY|TEST)[A-Za-z0-9_\-./+=]{10,}['\"]", "Hardcoded secret or credential", "critical"),
+    (r"(?i)bearer\s+[A-Za-z0-9_\-.]{20,}", "Hardcoded bearer token", "critical"),
+    (r"ghp_[A-Za-z0-9]{20,}", "GitHub token committed", "critical"),
+    (r"github_pat_[A-Za-z0-9_]{20,}", "GitHub token committed", "critical"),
+    (r"xox[baprs]-[A-Za-z0-9-]{10,}", "Slack token committed", "critical"),
+    (r"sk_live_[A-Za-z0-9]{16,}", "Stripe live secret key committed", "critical"),
+    (r"sk-[A-Za-z0-9]{20,}", "API secret key committed", "high"),
 ]
 
+# (pattern, message, severity, categories-to-skip)
 DANGEROUS_PATTERNS = [
-    (r"\beval\s*\(", "Use of eval() can lead to code execution"),
-    (r"\bexec\s*\(", "Use of exec() can lead to code execution"),
-    (r"subprocess\.(Popen|call|run)\([^\n]*shell\s*=\s*True", "shell=True can enable command injection"),
-    (r"os\.system\s*\(", "os.system can enable command injection"),
-    (r"pickle\.loads?\s*\(", "Untrusted pickle deserialization is unsafe"),
-    (r"yaml\.load\s*\([^\n]*\)", "yaml.load without SafeLoader can execute code"),
-    (r"\binnerHTML\s*=", "Direct innerHTML assignment can enable XSS"),
-    (r"dangerouslySetInnerHTML", "dangerouslySetInnerHTML can enable XSS if not sanitized"),
-    (r"(?i)SELECT\s+.+\s+FROM\s+.+\+|f\"SELECT|\"SELECT .*\"\s*\+", "Possible SQL string concatenation"),
-    (r"verify\s*=\s*False", "TLS verification disabled"),
-    (r"rejectUnauthorized\s*:\s*false", "TLS verification disabled"),
-    (r"(?i)allow_origins\s*=\s*\[\s*['\"]\*['\"]\s*\]|AllowAllOrigins", "Overly permissive CORS policy"),
-    (r"DEBUG\s*=\s*True", "Debug mode enabled (may leak sensitive info)"),
-    (r"\b0\.0\.0\.0\b", "Service bound to all interfaces; confirm this is intended"),
+    (r"\beval\s*\(", "Use of eval() can lead to code execution", "high", set()),
+    (r"\bexec\s*\(", "Use of exec() can lead to code execution", "high", set()),
+    (r"subprocess\.(Popen|call|run)\([^\n]*shell\s*=\s*True", "shell=True can enable command injection", "critical", set()),
+    (r"os\.system\s*\(", "os.system can enable command injection", "critical", set()),
+    (r"child_process\.exec\s*\(", "child_process.exec can enable command injection", "high", set()),
+    (r"pickle\.loads?\s*\(", "Untrusted pickle deserialization is unsafe", "critical", set()),
+    (r"yaml\.load\s*\((?![^\n]*Loader\s*=\s*(?:yaml\.)?SafeLoader)", "yaml.load without SafeLoader can execute code", "high", set()),
+    (r"\binnerHTML\s*=", "Direct innerHTML assignment can enable XSS", "high", {"docs"}),
+    (r"dangerouslySetInnerHTML", "dangerouslySetInnerHTML can enable XSS if not sanitized", "high", {"docs"}),
+    (r"(?i)(?:cursor\.execute\(\s*f[\"']|execute\(\s*f[\"'].*(SELECT|INSERT|UPDATE|DELETE))", "Possible SQL injection via string formatting", "critical", set()),
+    (r"(?i)(?:SELECT\s+.+\s+FROM\s+.+\+|\"SELECT .*\"\s*\+)", "Possible SQL string concatenation", "high", set()),
+    (r"verify\s*=\s*False", "TLS verification disabled", "high", set()),
+    (r"rejectUnauthorized\s*:\s*false", "TLS verification disabled", "high", set()),
+    (r"(?i)allow_origins\s*=\s*\[\s*['\"]\*['\"]\s*\]|AllowAllOrigins", "Overly permissive CORS policy", "medium", set()),
+    (r"\bDEBUG\s*=\s*True\b", "Debug mode enabled (may leak sensitive info)", "medium", {"docs"}),
+    (r"\b0\.0\.0\.0\b", "Service bound to all interfaces; confirm this is intended", "medium", {"docs"}),
+    (r"(?i)md5\(|sha1\(", "Weak hash algorithm (MD5/SHA1) — avoid for security-sensitive use", "low", set()),
 ]
 
 QUALITY_PATTERNS = [
-    (r"(?m)^\s*TODO\b", "TODO left in code"),
-    (r"(?m)^\s*FIXME\b", "FIXME left in code"),
-    (r"except\s*:\s*(#.*)?$", "Bare except swallows errors"),
-    (r"console\.log\(", "Debug console.log left in code"),
+    (r"(?m)^\s*(TODO|FIXME)\b", "TODO/FIXME left in code", "low"),
+    (r"(?m)^\s*except\s*:\s*(#.*)?$", "Bare except swallows errors", "low"),
+    (r"console\.log\(", "Debug console.log left in code", "info"),
+    (r"(?m)^\s*debugger;?\s*$", "Debugger statement left in code", "low"),
 ]
 
 
-def _scan_patch(patch: str, filename: str) -> List[Finding]:
-    findings: List[Finding] = []
-    if not patch:
-        return findings
-    added_lines = []
-    for line in patch.splitlines():
-        if line.startswith("+") and not line.startswith("+++"):
-            added_lines.append(line[1:])
-    added = "\n".join(added_lines)
-    if not added.strip():
-        return findings
+DOC_EXTS = {".md", ".mdx", ".rst", ".txt", ".adoc"}
+LOCKFILES = {
+    "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "poetry.lock", "cargo.lock", "go.sum",
+    "uv.lock", "composer.lock", "gemfile.lock",
+}
+MANIFESTS = {"package.json", "requirements.txt", "pyproject.toml", "cargo.toml", "go.mod", "gemfile", "composer.json"}
+CONFIG_EXTS = {".yml", ".yaml", ".toml", ".json", ".ini", ".env", ".conf"}
+CODE_EXTS = {
+    ".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".rb", ".php", ".java", ".kt", ".swift",
+    ".c", ".cc", ".cpp", ".h", ".cs", ".sh", ".sql", ".vue", ".svelte",
+}
 
-    # The reviewer's own pattern definitions contain example signatures; don't flag them as live secrets/sinks.
-    is_self = filename.endswith("app/reviewer.py")
 
-    for pattern, msg in SECRET_PATTERNS:
-        for m in re.finditer(pattern, added):
-            if is_self:
-                continue
-            snippet = m.group(0)
-            masked = snippet[:6] + "..." if len(snippet) > 10 else "***"
-            _add(findings, severity="critical", category="secrets", file=filename, line=None,
-                 message=f"{msg}: `{masked}`",
-                 recommendation="Remove the secret from code/history, rotate it immediately, and load it from a secret manager or environment variable.")
-    for pattern, msg in DANGEROUS_PATTERNS:
-        if re.search(pattern, added):
-            if is_self:
-                continue
-            sev = "high"
-            if "SQL" in msg or "command injection" in msg or "deserialization" in msg or "XSS" in msg:
-                sev = "critical"
-            if "Debug mode" in msg or "0.0.0.0" in msg or "CORS" in msg:
-                sev = "medium"
-            # Binding to 0.0.0.0 is expected inside containers/hosting platforms.
-            if "all interfaces" in msg.lower():
-                base = filename.rsplit("/", 1)[-1]
-                if base in ("Dockerfile", "render.yaml", "render.yml", "README.md"):
-                    sev = "info"
-            _add(findings, severity=sev, category="security", file=filename, line=None,
-                 message=msg,
-                 recommendation=_recommendation_for(msg))
-    for pattern, msg in QUALITY_PATTERNS:
-        if re.search(pattern, added):
-            _add(findings, severity="low", category="quality", file=filename, line=None,
-                 message=msg,
-                 recommendation="Resolve before merging or document why it is safe to keep.")
-    # Large file / large change heuristic
-    if len(added_lines) > 500:
-        _add(findings, severity="medium", category="maintainability", file=filename, line=None,
-             message=f"Large added change ({len(added_lines)} lines) in a single file.",
-             recommendation="Consider splitting into smaller, reviewable units and adding tests for new behavior.")
-    return findings
+def _ext(filename: str) -> str:
+    m = re.search(r"(\.[A-Za-z0-9]+)$", filename or "")
+    return m.group(1).lower() if m else ""
+
+
+def _is_doc(filename: str) -> bool:
+    return _ext(filename) in DOC_EXTS
+
+
+def _is_code(filename: str) -> bool:
+    return _ext(filename) in CODE_EXTS
+
+
+def _is_config(filename: str) -> bool:
+    return _ext(filename) in CONFIG_EXTS or (filename or "").lower().endswith("dockerfile") or (filename or "").rsplit("/", 1)[-1] == "Dockerfile"
 
 
 def _recommendation_for(msg: str) -> str:
     m = msg.lower()
-    if "eval" in m or "exec" in m:
+    if "eval" in m or "exec(" in m:
         return "Avoid dynamic code execution. Use safe parsers/dispatch maps and validate inputs."
-    if "command injection" in m or "os.system" in m:
+    if "command injection" in m or "os.system" in m or "child_process.exec" in m:
         return "Use argument lists (no shell), validate/allowlist inputs, and avoid passing user data to shells."
     if "pickle" in m:
         return "Never unpickle untrusted data. Use JSON or a safe schema-validated format."
@@ -131,9 +124,81 @@ def _recommendation_for(msg: str) -> str:
         return "Restrict allowed origins/methods/headers to known trusted values."
     if "debug mode" in m:
         return "Disable debug in production and gate it behind an explicit environment flag."
-    if "0.0.0.0" in m:
-        return "Bind to localhost unless external exposure is required; enforce auth and network controls."
+    if "all interfaces" in m or "0.0.0.0" in m:
+        return "Bind to localhost unless external exposure is required. In containers, ensure the platform/network controls exposure and auth is enforced."
+    if "weak hash" in m:
+        return "Use SHA-256+ for integrity and a password hashing function (Argon2/bcrypt/scrypt) for passwords."
     return "Review and remediate following secure coding best practices."
+
+
+def _scan_patch(patch: str, filename: str) -> List[Finding]:
+    findings: List[Finding] = []
+    if not patch:
+        return findings
+    added_lines = []
+    for line in patch.splitlines():
+        if line.startswith("+") and not line.startswith("+++"):
+            added_lines.append(line[1:])
+    added = "\n".join(added_lines)
+    if not added.strip():
+        return findings
+
+    # The reviewer's own pattern definitions contain example signatures; don't flag them as live issues.
+    is_self = filename.endswith("app/reviewer.py")
+    is_doc = _is_doc(filename)
+    is_code = _is_code(filename)
+    base = (filename or "").rsplit("/", 1)[-1].lower()
+
+    # Secrets: scan everywhere (including docs/config) but skip self.
+    for pattern, msg, sev in SECRET_PATTERNS:
+        for m in re.finditer(pattern, added):
+            if is_self:
+                continue
+            snippet = m.group(0)
+            masked = snippet[:6] + "..." + snippet[-4:] if len(snippet) > 14 else "***"
+            _add(findings, severity=sev, category="secrets", file=filename, line=None,
+                 message=f"{msg}: `{masked}`",
+                 recommendation="Remove the secret from code/history, rotate it immediately, and load it from a secret manager or environment variable.")
+
+    # Dangerous code patterns: scan code/config files; for docs only scan a small high-signal subset.
+    for pattern, msg, sev, skip in DANGEROUS_PATTERNS:
+        if is_self:
+            continue
+        if is_doc and "docs" in skip:
+            continue
+        # For docs, only keep very high-signal patterns (secrets handled above). Skip noisy code-pattern matches.
+        if is_doc and msg not in ("TLS verification disabled",):
+            continue
+        if not (is_code or _is_config(filename) or base in ("dockerfile",)):
+            # unknown extension: still scan for a few criticals
+            if sev not in ("critical",):
+                continue
+        if re.search(pattern, added):
+            use_sev = sev
+            # Binding to 0.0.0.0 is expected inside containers/hosting platforms.
+            if "all interfaces" in msg.lower():
+                if base in ("dockerfile", "render.yaml", "render.yml", "readme.md", "fly.toml"):
+                    use_sev = "info"
+                else:
+                    use_sev = "medium"
+            _add(findings, severity=use_sev, category="security", file=filename, line=None,
+                 message=msg,
+                 recommendation=_recommendation_for(msg))
+
+    # Quality patterns only for code files.
+    if is_code:
+        for pattern, msg, sev in QUALITY_PATTERNS:
+            if re.search(pattern, added):
+                _add(findings, severity=sev, category="quality", file=filename, line=None,
+                     message=msg,
+                     recommendation="Resolve before merging or document why it is safe to keep.")
+
+    # Large change heuristic for code files only
+    if is_code and len(added_lines) > 500:
+        _add(findings, severity="medium", category="maintainability", file=filename, line=None,
+             message=f"Large added change ({len(added_lines)} lines) in a single file.",
+             recommendation="Consider splitting into smaller, reviewable units and adding tests for new behavior.")
+    return findings
 
 
 def heuristic_review(files: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -150,9 +215,7 @@ def heuristic_review(files: List[Dict[str, Any]]) -> Dict[str, Any]:
         total_deletions += int(f.get("deletions") or 0)
         scanned += 1
 
-        # skip obvious binaries/large non-patch files
         if not patch and status != "removed":
-            # no patch available (binary or too large) - note it
             if int(f.get("changes") or 0) > 0:
                 _add(findings, severity="info", category="coverage", file=filename, line=None,
                      message="Patch not available from GitHub API (binary or large file); not statically scanned.",
@@ -161,13 +224,13 @@ def heuristic_review(files: List[Dict[str, Any]]) -> Dict[str, Any]:
 
         findings.extend(_scan_patch(patch, filename))
 
-        # dependency/lockfile hints
-        lower = filename.lower()
-        if lower.endswith(("package-lock.json", "pnpm-lock.yaml", "yarn.lock", "poetry.lock", "cargo.lock", "go.sum")):
+        lower = (filename or "").lower()
+        base = lower.rsplit("/", 1)[-1]
+        if base in LOCKFILES:
             _add(findings, severity="info", category="supply-chain", file=filename, line=None,
                  message="Dependency lockfile changed.",
                  recommendation="Confirm dependency changes are intended and run vulnerability/audit checks (npm audit/pip-audit/cargo audit).")
-        if lower in ("package.json", "requirements.txt", "pyproject.toml", "cargo.toml", "go.mod"):
+        if base in MANIFESTS:
             _add(findings, severity="info", category="supply-chain", file=filename, line=None,
                  message="Dependency manifest changed.",
                  recommendation="Pin versions where appropriate and verify new packages are trusted and maintained.")
@@ -184,7 +247,6 @@ def heuristic_review(files: List[Dict[str, Any]]) -> Dict[str, Any]:
 
     deduped.sort(key=lambda x: (SEVERITY_ORDER.get(x.severity, 9), x.category, x.file or ""))
 
-    # scoring
     score = 100
     penalties = {"critical": 25, "high": 12, "medium": 5, "low": 2, "info": 0}
     for fnd in deduped:
@@ -212,8 +274,56 @@ def heuristic_review(files: List[Dict[str, Any]]) -> Dict[str, Any]:
             "files_scanned": scanned,
             "additions": total_additions,
             "deletions": total_deletions,
-            "engine": "heuristic-v1",
+            "engine": "heuristic-v2",
         },
+    }
+
+
+def _build_llm_patch_payload(files: List[Dict[str, Any]], max_files: int = 40, max_total_chars: int = 30000) -> Tuple[str, List[str]]:
+    chunks = []
+    included = []
+    total = 0
+    for f in files[:max_files]:
+        name = f.get("filename") or "(unknown)"
+        patch = f.get("patch") or ""
+        if not patch:
+            continue
+        snippet = patch[:4000]
+        block = f"FILE: {name}\n{snippet}\n"
+        if total + len(block) > max_total_chars:
+            break
+        chunks.append(block)
+        included.append(name)
+        total += len(block)
+    return "\n---\n".join(chunks), included
+
+
+def estimate_llm_cost(files: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Estimate LLM review cost before running it. Heuristic token estimate (~4 chars/token)."""
+    patch_text, included = _build_llm_patch_payload(files)
+    # Prompt overhead (instructions + schema) rough fixed cost.
+    overhead_chars = 1800
+    input_chars = overhead_chars + len(patch_text)
+    est_input_tokens = max(1, math.ceil(input_chars / 4))
+    est_output_tokens = LLM_ESTIMATED_OUTPUT_TOKENS
+    input_cost = (est_input_tokens / 1_000_000) * LLM_INPUT_COST_PER_1M
+    output_cost = (est_output_tokens / 1_000_000) * LLM_OUTPUT_COST_PER_1M
+    raw = input_cost + output_cost
+    markup = raw * (LLM_SERVICE_MARKUP_PERCENT / 100.0)
+    total = max(LLM_MIN_CHARGE_USD, raw + markup)
+    return {
+        "model": LLM_MODEL,
+        "files_considered": len(files),
+        "files_included": len(included),
+        "included_files": included[:20],
+        "input_chars": input_chars,
+        "estimated_input_tokens": est_input_tokens,
+        "estimated_output_tokens": est_output_tokens,
+        "estimated_api_cost_usd": round(raw, 6),
+        "service_markup_percent": LLM_SERVICE_MARKUP_PERCENT,
+        "estimated_total_usd": round(total, 2),
+        "min_charge_usd": LLM_MIN_CHARGE_USD,
+        "note": "Estimate only. Actual cost depends on model pricing, diff size, and output length.",
     }
 
 
@@ -222,38 +332,26 @@ async def llm_review(files: List[Dict[str, Any]], heuristic: Dict[str, Any]) -> 
     if not LLM_API_KEY:
         return None
 
-    # Build a compact prompt payload (limit size)
-    chunks = []
-    total = 0
-    for f in files[:40]:
-        name = f.get("filename")
-        patch = f.get("patch") or ""
-        if not patch:
-            continue
-        snippet = patch[:4000]
-        block = f"FILE: {name}\n{snippet}\n"
-        if total + len(block) > 30000:
-            break
-        chunks.append(block)
-        total += len(block)
-
-    if not chunks:
+    patch_text, _included = _build_llm_patch_payload(files)
+    if not patch_text:
         return None
 
     system = (
         "You are a strict application security code reviewer. "
         "Given diff patches, return JSON ONLY with keys: summary (string), findings (array). "
         "Each finding: severity (critical|high|medium|low|info), category, file, line (string|null), "
-        "message, recommendation. Focus on real security issues, secrets, auth, injection, XSS, SSRF, "
-        "path traversal, insecure crypto, deserialization, misconfig. Do not invent files."
+        "message, recommendation. Focus on real security issues: secrets, auth, injection, XSS, SSRF, "
+        "path traversal, insecure crypto, deserialization, misconfig. "
+        "Avoid false positives: do not flag pattern definitions inside a scanner/reviewer, docs/examples, "
+        "or normal container binding to 0.0.0.0. Do not invent files."
     )
     user = (
         "Review these GitHub diff patches. Also consider these heuristic findings and avoid duplicates:\n"
-        f"{heuristic['findings'][:20]}\n\nPATCHES:\n" + "\n---\n".join(chunks)
+        f"{heuristic['findings'][:20]}\n\nPATCHES:\n" + patch_text
     )
 
     try:
-        async with httpx.AsyncClient(timeout=60) as client:
+        async with httpx.AsyncClient(timeout=90) as client:
             r = await client.post(
                 f"{LLM_API_BASE.rstrip('/')}/chat/completions",
                 headers={"Authorization": f"Bearer {LLM_API_KEY}", "Content-Type": "application/json"},
@@ -274,13 +372,11 @@ async def llm_review(files: List[Dict[str, Any]], heuristic: Dict[str, Any]) -> 
     except Exception:
         return None
 
-    # Parse JSON content
     import json
     try:
         parsed = json.loads(content)
         if not isinstance(parsed.get("findings"), list):
             return None
-        # normalize
         out = []
         for it in parsed["findings"]:
             sev = str(it.get("severity", "info")).lower()
@@ -302,7 +398,6 @@ async def llm_review(files: List[Dict[str, Any]], heuristic: Dict[str, Any]) -> 
 def merge_reviews(heuristic: Dict[str, Any], llm: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     if not llm:
         return heuristic
-    # merge findings with dedupe
     combined = list(heuristic["findings"])
     seen = set((f["severity"], f.get("file"), f["message"]) for f in combined)
     for f in llm.get("findings", []):
@@ -311,7 +406,6 @@ def merge_reviews(heuristic: Dict[str, Any], llm: Optional[Dict[str, Any]]) -> D
             continue
         seen.add(key)
         combined.append(f)
-    # recompute score
     score = 100
     penalties = {"critical": 25, "high": 12, "medium": 5, "low": 2, "info": 0}
     for f in combined:
@@ -320,7 +414,6 @@ def merge_reviews(heuristic: Dict[str, Any], llm: Optional[Dict[str, Any]]) -> D
     has_blocker = any(f.get("severity") in ("critical", "high") for f in combined)
     passed = (not has_blocker) and score >= 80
     summary = llm.get("summary") or heuristic["summary"]
-    # add note about engine
     combined.sort(key=lambda x: (SEVERITY_ORDER.get(x.get("severity", "info"), 9), x.get("file") or ""))
     out = dict(heuristic)
     out.update({
@@ -328,6 +421,6 @@ def merge_reviews(heuristic: Dict[str, Any], llm: Optional[Dict[str, Any]]) -> D
         "score": score,
         "summary": summary,
         "findings": combined,
-        "stats": {**heuristic.get("stats", {}), "engine": "heuristic+llm"},
+        "stats": {**heuristic.get("stats", {}), "engine": "heuristic-v2+llm"},
     })
     return out

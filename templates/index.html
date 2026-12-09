@@ -19,35 +19,61 @@
 
   <main class="wrap">
     <section class="hero">
-      <p class="eyebrow">Third-party automated security review</p>
-      <h1>Review GitHub code. Ship with a verifiable seal.</h1>
-      <p class="lede">Submit a GitHub repository or pull request. The AI agent scans the code, produces a report with recommended actions, and issues a tamper-evident verification seal when the code passes.</p>
+      <p class="eyebrow">GitHub security review</p>
+      <h1>Review code. Fix issues. Earn an official seal.</h1>
+      <p class="lede">Run a free automated scan for quick feedback, or request a paid LLM-assisted review for deeper analysis and an official verifiable seal when the code passes.</p>
     </section>
 
     <section class="grid two">
       <div class="card">
         <h2>New review</h2>
         <p class="muted">Paste a GitHub repo or PR URL. For private repos, set <code>GITHUB_TOKEN</code> on the server.</p>
-        <form method="post" action="/review" class="form">
+        <form method="post" action="/review" class="form" id="review-form">
           <label>GitHub repository or PR URL
-            <input type="text" name="repo_url" placeholder="https://github.com/owner/repo or .../pull/123" required />
+            <input type="text" name="repo_url" id="repo_url" placeholder="https://github.com/owner/repo or .../pull/123" required />
           </label>
           <div class="row">
             <label>PR number (optional)
-              <input type="text" name="pr_number" placeholder="e.g. 42" />
+              <input type="text" name="pr_number" id="pr_number" placeholder="e.g. 42" />
             </label>
             <label>Branch / ref (optional)
-              <input type="text" name="ref" placeholder="main" />
+              <input type="text" name="ref" id="ref" placeholder="main" />
             </label>
           </div>
-          <button type="submit" class="btn primary">Run security review</button>
-          <p class="hint">The review is based on GitHub diff/commit data. Results are saved as a Markdown report you can download and act on.</p>
+
+          <div class="plan-box">
+            <label class="plan-option">
+              <input type="radio" name="mode" value="free" checked />
+              <div>
+                <div class="plan-title">Free scan <span class="tag">No API cost</span></div>
+                <div class="muted small">Heuristic security/quality scan on the GitHub diff. Generates a report with recommended actions. <strong>No official seal.</strong></div>
+              </div>
+            </label>
+            <label class="plan-option">
+              <input type="radio" name="mode" value="llm" />
+              <div>
+                <div class="plan-title">Paid LLM review <span class="tag paid">Official seal eligible</span></div>
+                <div class="muted small">Deeper AI-assisted review (heuristic + LLM). Includes cost estimate before/with run. <strong>Official verifiable seal issued only when this review passes.</strong></div>
+              </div>
+            </label>
+          </div>
+
+          <label id="billing-wrap" style="display:none">Billing token (required for paid LLM review)
+            <input type="text" name="billing_token" id="billing_token" placeholder="Enter billing token" />
+          </label>
+
+          <div class="actions">
+            <button type="button" class="btn" id="estimate-btn">Estimate LLM cost</button>
+            <button type="submit" class="btn primary">Run review</button>
+          </div>
+          <div id="estimate-result" class="estimate" style="display:none"></div>
+          <p class="hint">Free scans run with no inference API. LLM reviews require server LLM configuration and billing authorization. {% if not llm_available %}<strong>LLM review is not currently configured on this server.</strong>{% endif %}</p>
         </form>
       </div>
 
       <div class="card" id="verify">
-        <h2>Verify a seal</h2>
-        <p class="muted">Anyone can verify a seal. Verification checks the signed record held by this app — the image alone is not proof.</p>
+        <h2>Verify an official seal</h2>
+        <p class="muted">Official seals are issued only for passing paid LLM reviews. Verification checks the signed record held by this app — the image alone is not proof.</p>
         <form id="verify-form" class="form" onsubmit="return goVerify(event)">
           <label>Seal ID
             <input type="text" id="seal_id_input" placeholder="seal_abc123..." />
@@ -69,7 +95,7 @@ token=&lt;seal_token&gt;</pre>
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>Time (UTC)</th><th>Repository</th><th>Target</th><th>Score</th><th>Status</th><th>Seal</th><th></th></tr>
+            <tr><th>Time (UTC)</th><th>Repository</th><th>Target</th><th>Type</th><th>Score</th><th>Status</th><th>Seal</th><th></th></tr>
           </thead>
           <tbody>
             {% for r in reviews %}
@@ -77,6 +103,7 @@ token=&lt;seal_token&gt;</pre>
               <td class="mono small">{{ r.created_at[:19].replace('T',' ') }}</td>
               <td>{{ r.repo_owner }}/{{ r.repo_name }}</td>
               <td class="mono small">{% if r.pr_number %}PR #{{ r.pr_number }}{% else %}{{ r.ref or 'default' }}{% endif %} @ {{ (r.head_sha or '')[:7] }}</td>
+              <td>{% if r.mode == 'llm' %}<span class="tag paid">LLM</span>{% else %}<span class="tag">Free</span>{% endif %}</td>
               <td><span class="score">{{ r.score }}/100</span></td>
               <td><span class="pill {{ r.status }}">{{ r.status }}</span></td>
               <td>{% if r.seal_id %}<a class="mono small" href="/verify/{{ r.seal_id }}">{{ r.seal_id }}</a>{% else %}<span class="muted">—</span>{% endif %}</td>
@@ -93,7 +120,7 @@ token=&lt;seal_token&gt;</pre>
   </main>
 
   <footer class="wrap footer">
-    <p>Automated checks assist review but do not guarantee absence of vulnerabilities. Seals are bound to a specific commit.</p>
+    <p>Free scans provide automated heuristic feedback. Official seals are issued only for passing paid LLM reviews and are bound to a specific commit.</p>
   </footer>
 
 <script>
@@ -101,11 +128,44 @@ function goVerify(e){
   e.preventDefault();
   const v = document.getElementById('seal_id_input').value.trim();
   if(!v) return false;
-  // allow pasting full URL or token-ish
   const m = v.match(/seal_[a-f0-9]+/i);
   window.location.href = '/verify/' + (m ? m[0] : encodeURIComponent(v));
   return false;
 }
+
+const modeRadios = document.querySelectorAll('input[name="mode"]');
+const billingWrap = document.getElementById('billing-wrap');
+function syncMode(){
+  const mode = document.querySelector('input[name="mode"]:checked').value;
+  billingWrap.style.display = (mode === 'llm' && {{ 'true' if llm_paid_mode else 'false' }}) ? 'flex' : 'none';
+}
+modeRadios.forEach(r => r.addEventListener('change', syncMode));
+syncMode();
+
+document.getElementById('estimate-btn').addEventListener('click', async () => {
+  const repo = document.getElementById('repo_url').value.trim();
+  const pr = document.getElementById('pr_number').value.trim();
+  const ref = document.getElementById('ref').value.trim();
+  const out = document.getElementById('estimate-result');
+  if(!repo){ out.style.display='block'; out.textContent='Enter a GitHub repo or PR URL first.'; return; }
+  out.style.display='block';
+  out.textContent='Estimating cost...';
+  const body = new URLSearchParams({repo_url: repo, pr_number: pr, ref: ref});
+  try{
+    const res = await fetch('/estimate', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body});
+    const data = await res.json();
+    if(!res.ok){ out.textContent = 'Estimate failed: ' + (data.detail || JSON.stringify(data)); return; }
+    out.innerHTML = '<strong>Estimated LLM review cost:</strong> $' + data.estimated_total_usd + ' USD' +
+      '<div class="muted small" style="margin-top:6px">' +
+      'Model: ' + data.model + ' · Files in context: ' + data.files_included + '/' + data.files_considered +
+      ' · Est. input tokens: ' + data.estimated_input_tokens + ' · Est. output tokens: ' + data.estimated_output_tokens +
+      ' · Est. API cost: $' + data.estimated_api_cost_usd + ' + service margin (' + data.service_markup_percent + '%)' +
+      '<br/>Commit: ' + (data.commit || '').slice(0,12) + ' · ' + (data.note || '') +
+      '</div>';
+  }catch(err){
+    out.textContent = 'Estimate failed: ' + err;
+  }
+});
 </script>
 </body>
 </html>

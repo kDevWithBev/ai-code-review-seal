@@ -145,3 +145,12 @@ th { font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; color:
   .stats { grid-template-columns: repeat(2, 1fr); }
   .nav { flex-direction: column; align-items: flex-start; gap: 10px; padding: 12px 0; }
 }
+
+/* plan / estimate */
+.plan-box { display: flex; flex-direction: column; gap: 10px; margin: 6px 0; }
+.plan-option { display: flex; gap: 12px; align-items: flex-start; padding: 14px; border: 1px solid #d7e6dd; border-radius: 10px; background: #fbfdfc; cursor: pointer; }
+.plan-option input { margin-top: 4px; }
+.plan-title { font-weight: 700; color: #20332a; margin-bottom: 4px; }
+.tag { display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: 999px; background: #eef3f0; color: #4f6258; font-size: .72rem; font-weight: 700; vertical-align: middle; }
+.tag.paid { background: #e8f3ec; color: #1f6a4a; }
+.estimate { padding: 14px; border-radius: 10px; background: #f6faf8; border: 1px solid #dce9e2; font-size: .92rem; }

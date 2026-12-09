@@ -29,6 +29,13 @@
             Ref: <span class="mono">{{ review.ref or 'default' }}</span> ·
             Commit: <span class="mono">{{ (review.head_sha or '')[:12] }}</span>
           </p>
+          <p>
+            {% if review.mode == 'llm' %}
+              <span class="tag paid">Paid LLM review</span> <span class="muted small">Official seal eligible</span>
+            {% else %}
+              <span class="tag">Free scan</span> <span class="muted small">No official seal</span>
+            {% endif %}
+          </p>
         </div>
         <div class="status-box">
           <div class="score-big {{ 'pass' if review.passed else 'fail' }}">{{ review.score }}<span>/100</span></div>
@@ -39,10 +46,11 @@
       <div class="actions">
         <a class="btn" href="/reviews/{{ review.id }}/report.md" download>Download report (.md)</a>
         <form method="post" action="/reviews/{{ review.id }}/rerun" style="display:inline">
+          <input type="hidden" name="mode" value="{{ review.mode or 'free' }}" />
           <button type="submit" class="btn primary">Resubmit / Re-run review</button>
         </form>
         {% if seal %}
-          <a class="btn good" href="/seal/{{ seal.id }}/download">Download verified seal</a>
+          <a class="btn good" href="/seal/{{ seal.id }}/download">Download official seal</a>
           <a class="btn" href="/verify/{{ seal.id }}">Verify seal</a>
         {% endif %}
         <a class="btn ghost" href="https://github.com/{{ review.repo_owner }}/{{ review.repo_name }}{% if review.pr_number %}/pull/{{ review.pr_number }}{% endif %}" target="_blank" rel="noopener">View on GitHub</a>
@@ -50,12 +58,19 @@
 
       {% if not review.passed %}
       <div class="notice warn">
-        <strong>Review did not pass.</strong> Apply the recommended actions below, push fixes to GitHub, then click <strong>Resubmit / Re-run review</strong>. A verified seal is issued only when the review passes (no critical/high findings and score ≥ 80).
+        <strong>Review did not pass.</strong> Apply the recommended actions below, push fixes to GitHub, then click <strong>Resubmit / Re-run review</strong>. 
+        {% if review.mode == 'llm' %}An official verified seal is issued only when this paid LLM review passes (no critical/high findings and score ≥ 80).{% else %}This was a free scan (no official seal). For an official seal, run a paid LLM review after fixing issues.{% endif %}
       </div>
       {% else %}
-      <div class="notice ok">
-        <strong>Review passed.</strong> A verified seal was issued for this exact commit. The seal can be downloaded and placed on your app/site, and anyone can verify it on the verification page.
-      </div>
+        {% if seal %}
+        <div class="notice ok">
+          <strong>Official review passed.</strong> A verified seal was issued for this exact commit. The seal can be downloaded and placed on your app/site, and anyone can verify it on the verification page.
+        </div>
+        {% else %}
+        <div class="notice ok subtle">
+          <strong>Free scan passed.</strong> No critical/high issues were found by the automated heuristic scan. This is useful feedback, but <strong>no official seal is issued for free scans</strong>. Run a paid LLM review to receive an official verifiable seal.
+        </div>
+        {% endif %}
       {% endif %}
     </section>
 
@@ -71,12 +86,22 @@
           <div class="stat"><span class="k">Info</span><span class="v">{{ counts.get('info', 0) }}</span></div>
         </div>
         <p class="muted small mt">Review ID: <span class="mono">{{ review.id }}</span><br/>Created: <span class="mono">{{ review.created_at }}</span></p>
+
+        {% if cost_estimate %}
+        <div class="divider"></div>
+        <h3>LLM cost estimate</h3>
+        <p class="muted small">Model: <span class="mono">{{ cost_estimate.model }}</span><br/>
+        Files in context: {{ cost_estimate.files_included }} / {{ cost_estimate.files_considered }}<br/>
+        Est. input/output tokens: {{ cost_estimate.estimated_input_tokens }} / {{ cost_estimate.estimated_output_tokens }}<br/>
+        Est. API cost: ${{ cost_estimate.estimated_api_cost_usd }} + margin ({{ cost_estimate.service_markup_percent }}%)<br/>
+        <strong>Estimated total: ${{ cost_estimate.estimated_total_usd }} USD</strong></p>
+        {% endif %}
       </div>
 
       <div class="card">
-        <h2>Verified seal</h2>
+        <h2>Official seal</h2>
         {% if seal %}
-          <p class="muted">This seal is bound to commit <span class="mono">{{ (review.head_sha or '')[:12] }}</span>. Verification confirms it was issued by this app for that commit.</p>
+          <p class="muted">This official seal is bound to commit <span class="mono">{{ (review.head_sha or '')[:12] }}</span>. Verification confirms it was issued by this app for that commit after a passing LLM review.</p>
           <div class="seal-box">
             <img src="/seal/{{ seal.id }}/download" alt="Verified seal" class="seal-img" />
           </div>
@@ -85,19 +110,32 @@
             <div><span class="k">Verify URL</span> <a class="mono small" href="/verify/{{ seal.id }}">{{ app_base_url }}/verify/{{ seal.id }}</a></div>
           </div>
           <h3>Embed on your app</h3>
-          <p class="muted small">This badge links back to the live verification page (so users can verify it themselves). The badge image is served by this app and reflects real verification status.</p>
+          <p class="muted small">Use the live badge linked to the verification page (recommended). The image alone is not proof.</p>
           <pre class="code">&lt;a href="{{ app_base_url }}/verify/{{ seal.id }}" target="_blank" rel="noopener"&gt;
-  &lt;img src="{{ app_base_url }}/embed/{{ seal.id }}.svg" alt="AI Code Review Verified Seal" /&gt;
+  &lt;img src="{{ app_base_url }}/embed/{{ seal.id }}.svg" alt="Official AI Code Review Seal" /&gt;
 &lt;/a&gt;</pre>
-          <p class="muted small">You can also download the PNG seal for static placement, but always include the verification link next to it.</p>
         {% else %}
-          <p class="muted">No seal issued. A seal is issued only after a passing review.</p>
+          <p class="muted">No official seal issued. Official seals are issued only for <strong>passing paid LLM reviews</strong>.</p>
+          {% if review.mode != 'llm' %}
+          <form method="post" action="/review" class="form">
+            <input type="hidden" name="repo_url" value="https://github.com/{{ review.repo_owner }}/{{ review.repo_name }}" />
+            {% if review.pr_number %}<input type="hidden" name="pr_number" value="{{ review.pr_number }}" />{% endif %}
+            {% if review.ref %}<input type="hidden" name="ref" value="{{ review.ref }}" />{% endif %}
+            <input type="hidden" name="mode" value="llm" />
+            <label>Billing token (for paid LLM review)
+              <input type="text" name="billing_token" placeholder="Enter billing token" />
+            </label>
+            <button type="submit" class="btn primary">Run paid LLM review (official seal)</button>
+            <p class="hint small">The LLM review will include a cost estimate in the report. Server must be configured with LLM API access.</p>
+          </form>
+          {% else %}
           <div class="placeholder-seal">
             <div class="placeholder-inner">
               <div class="ph-title">SEAL LOCKED</div>
-              <div class="ph-sub">Pass the security review to unlock</div>
+              <div class="ph-sub">Pass the paid LLM security review to unlock</div>
             </div>
           </div>
+          {% endif %}
         {% endif %}
       </div>
     </section>
@@ -132,13 +170,13 @@
         <li>Fix the issues using the recommended actions above (prioritize critical/high).</li>
         <li>Commit and push your amended code to the same GitHub PR or branch.</li>
         <li>Click <strong>Resubmit / Re-run review</strong>. The app fetches the latest commit from GitHub and generates a new report.</li>
-        <li>When it passes, download the verified seal and place it on your app with the verification link.</li>
+        <li>When a <strong>paid LLM review</strong> passes, download the official verified seal and place it on your app with the verification link.</li>
       </ol>
     </section>
   </main>
 
   <footer class="wrap footer">
-    <p>Automated review only. A passing seal means this commit passed the configured checks at review time; it is not a guarantee of security.</p>
+    <p>Automated review only. A passing official seal means this commit passed the configured paid LLM review checks at review time; it is not a guarantee of security.</p>
   </footer>
 </body>
 </html>

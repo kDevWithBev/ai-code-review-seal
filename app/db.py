@@ -20,7 +20,10 @@ CREATE TABLE IF NOT EXISTS reviews (
     report_md TEXT NOT NULL DEFAULT '',
     report_path TEXT,
     seal_id TEXT,
-    parent_review_id TEXT
+    parent_review_id TEXT,
+    mode TEXT NOT NULL DEFAULT 'free', -- free|llm
+    seal_eligible INTEGER NOT NULL DEFAULT 0,
+    cost_estimate_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS findings (
@@ -62,10 +65,20 @@ def get_conn():
     return conn
 
 
+def _ensure_column(conn, table: str, col: str, decl: str):
+    cols = [r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+    if col not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+
+
 def init_db():
     conn = get_conn()
     try:
         conn.executescript(SCHEMA)
+        # migrations for existing DBs
+        _ensure_column(conn, "reviews", "mode", "TEXT NOT NULL DEFAULT 'free'")
+        _ensure_column(conn, "reviews", "seal_eligible", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "reviews", "cost_estimate_json", "TEXT")
         conn.commit()
     finally:
         conn.close()

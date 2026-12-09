@@ -21,8 +21,8 @@
 
     <section class="card">
       <p class="eyebrow">Public verification</p>
-      <h1>Verify a security seal</h1>
-      <p class="muted">This page confirms whether a seal was issued by this app and which repository/commit it belongs to. A copied image without a matching registry record will not verify.</p>
+      <h1>Verify an official seal</h1>
+      <p class="muted">This page confirms whether an official seal was issued by this app and which repository/commit it belongs to. Official seals are issued only for passing paid LLM reviews. A copied image without a matching registry record will not verify.</p>
 
       <div class="verify-result {{ 'ok' if result.valid else 'bad' }}">
         {% if result.valid %}
@@ -51,7 +51,7 @@
 
       {% if result.valid %}
       <div class="notice ok subtle">
-        <strong>What this means:</strong> The AI Code Review app recorded a passing automated security review for this exact commit. It does <em>not</em> mean the code is free of all vulnerabilities, and it does <em>not</em> apply to other commits.
+        <strong>What this means:</strong> This is an authentic official seal issued by this app for a passing <strong>paid LLM-assisted</strong> security review of this exact commit. It does <em>not</em> mean the code is free of all vulnerabilities, and it does <em>not</em> apply to other commits.
       </div>
       {% else %}
       <div class="notice warn">
