@@ -264,6 +264,8 @@ async def _run_review(
     heur = heuristic_review(files)
     llm = None
     if mode == "llm":
+        if not LLM_API_KEY:
+            raise GitHubError("Paid LLM review is not configured: FLOVIA_API_KEY/LLM_API_KEY is missing on the server. Set it in Render env vars and redeploy.")
         try:
             llm = await llm_review(files, heur)
         except LLMReviewError as e:
@@ -271,7 +273,7 @@ async def _run_review(
     result = merge_reviews(heur, llm)
     if mode == "llm" and llm is None:
         # Should not happen when configured; keep explicit.
-        raise GitHubError("Paid LLM review did not produce an LLM result. Check LLM configuration.")
+        raise GitHubError("Paid LLM review did not produce an LLM result. Check LLM configuration and redeploy to latest version.")
     if mode == "llm" and isinstance(llm, dict) and llm.get("meta") and cost_estimate is not None:
         cost_estimate["llm_meta"] = llm.get("meta")
 
