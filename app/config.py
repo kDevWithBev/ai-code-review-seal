@@ -11,12 +11,52 @@ REPORTS_DIR = DATA_DIR / "reports"
 SECRET_KEY = os.environ.get("SEAL_SECRET_KEY", "dev-insecure-change-me")
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 
-# LLM (OpenAI-compatible). Set these to your Flovia/OpenAI-compatible endpoint.
-# Flovia-friendly aliases are supported (FLOVIA_*).
-LLM_API_BASE = os.environ.get("LLM_API_BASE") or os.environ.get("FLOVIA_API_BASE") or "https://api.openai.com/v1"
-LLM_API_KEY = os.environ.get("LLM_API_KEY") or os.environ.get("FLOVIA_API_KEY") or ""
-_default_model = "gpt-6-luna" if (os.environ.get("FLOVIA_API_KEY") or "api.flovia.dev" in (os.environ.get("FLOVIA_API_BASE") or os.environ.get("LLM_API_BASE") or "").lower()) else "gpt-4o-mini"
-LLM_MODEL = os.environ.get("LLM_MODEL") or os.environ.get("FLOVIA_MODEL") or _default_model
+# LLM providers
+# Supported: flovia (Responses API) and openrouter/openai-compatible (chat completions).
+FLOVIA_API_KEY = os.environ.get("FLOVIA_API_KEY") or os.environ.get("LLM_API_KEY") or ""
+FLOVIA_API_BASE = (os.environ.get("FLOVIA_API_BASE") or os.environ.get("LLM_API_BASE") or "https://api.flovia.dev").rstrip("/")
+FLOVIA_MODEL = os.environ.get("FLOVIA_MODEL") or os.environ.get("LLM_MODEL") or "gpt-6-luna"
+
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY") or ""
+OPENROUTER_API_BASE = os.environ.get("OPENROUTER_API_BASE", "https://openrouter.ai/api/v1").rstrip("/")
+OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "openai/gpt-4o-mini")
+OPENROUTER_SITE_URL = os.environ.get("OPENROUTER_SITE_URL", os.environ.get("APP_BASE_URL_PUBLIC", ""))
+OPENROUTER_APP_NAME = os.environ.get("OPENROUTER_APP_NAME", "vibecodechkr")
+
+# Primary/fallback provider selection. Values: flovia, openrouter
+_env_provider = (os.environ.get("LLM_PROVIDER") or "").lower().strip()
+if _env_provider in ("flovia", "openrouter"):
+    LLM_PROVIDER = _env_provider
+elif OPENROUTER_API_KEY and not FLOVIA_API_KEY:
+    LLM_PROVIDER = "openrouter"
+else:
+    LLM_PROVIDER = "flovia"
+LLM_FALLBACK_PROVIDER = (os.environ.get("LLM_FALLBACK_PROVIDER") or "").lower().strip()
+if LLM_FALLBACK_PROVIDER == LLM_PROVIDER:
+    LLM_FALLBACK_PROVIDER = ""
+
+# Backward-compatible active values (primary provider)
+def _provider_config(name: str):
+    if name == "openrouter":
+        return {
+            "provider": "openrouter",
+            "api_key": OPENROUTER_API_KEY,
+            "api_base": OPENROUTER_API_BASE,
+            "model": OPENROUTER_MODEL,
+        }
+    return {
+        "provider": "flovia",
+        "api_key": FLOVIA_API_KEY,
+        "api_base": FLOVIA_API_BASE,
+        "model": FLOVIA_MODEL,
+    }
+
+LLM_PRIMARY = _provider_config(LLM_PROVIDER)
+LLM_FALLBACK = _provider_config(LLM_FALLBACK_PROVIDER) if LLM_FALLBACK_PROVIDER in ("flovia", "openrouter") else None
+
+LLM_API_BASE = LLM_PRIMARY["api_base"]
+LLM_API_KEY = LLM_PRIMARY["api_key"]
+LLM_MODEL = LLM_PRIMARY["model"]
 
 # Cost estimation (USD). Defaults are rough and should be set to real pricing.
 LLM_INPUT_COST_PER_1M = float(os.environ.get("LLM_INPUT_COST_PER_1M", "0.15"))

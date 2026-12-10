@@ -14,6 +14,8 @@ from .config import (
     APP_BASE_URL,
     REPORTS_DIR,
     LLM_API_KEY,
+    LLM_PROVIDER,
+    LLM_FALLBACK,
     ALLOW_UNPAID_LLM_REVIEWS,
     BILLING_ACCESS_TOKEN,
     LLM_BUNDLE_REVIEWS,
@@ -114,7 +116,7 @@ def _llm_allowed(billing_token: Optional[str]) -> bool:
 
 
 def _llm_available() -> bool:
-    return bool(LLM_API_KEY)
+    return bool(LLM_API_KEY) or bool(LLM_FALLBACK and LLM_FALLBACK.get("api_key"))
 
 
 def _payments_configured() -> bool:
@@ -227,7 +229,7 @@ async def _run_review(
         from .payments import apply_fees
         bundle_subtotal = round(single.get("estimated_total_usd", 0) * LLM_BUNDLE_REVIEWS, 6)
         priced = apply_fees(bundle_subtotal)
-        llm_provider = "flovia" if ("api.flovia.dev" in (os.environ.get("FLOVIA_API_BASE","") + os.environ.get("LLM_API_BASE","")).lower() or os.environ.get("LLM_PROVIDER","").lower()=="flovia") else "openai-compatible"
+        llm_provider = LLM_PROVIDER
         cost_estimate = {
             **single,
             "llm_provider": llm_provider,
@@ -264,8 +266,8 @@ async def _run_review(
     heur = heuristic_review(files)
     llm = None
     if mode == "llm":
-        if not LLM_API_KEY:
-            raise GitHubError("Paid LLM review is not configured: FLOVIA_API_KEY/LLM_API_KEY is missing on the server. Set it in Render env vars and redeploy.")
+        if not _llm_available():
+            raise GitHubError("Paid LLM review is not configured: no LLM provider API key is set. Configure FLOVIA_API_KEY and/or OPENROUTER_API_KEY on the server, then redeploy.")
         try:
             llm = await llm_review(files, heur)
         except LLMReviewError as e:

@@ -44,6 +44,8 @@ def build_report_md(review: Dict[str, Any], findings: List[Dict[str, Any]]) -> s
         if cost.get('llm_provider'):
             lines.append(f"- LLM provider: {cost.get('llm_provider')}")
         meta = cost.get('llm_meta') or {}
+        if meta.get('provider'):
+            lines.append(f"- LLM provider used: {meta.get('provider')}")
         if meta.get('operation_id'):
             lines.append(f"- Flovia operation ID: `{meta.get('operation_id')}`")
         if meta.get('response_id'):

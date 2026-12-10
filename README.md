@@ -37,11 +37,27 @@ Open http://localhost:8000
 - `GITHUB_TOKEN` (optional): improves GitHub API rate limits / private repo access.
 
 ### LLM (paid LLM review)
-The app calls an OpenAI-compatible `POST /chat/completions` endpoint.
+Supports **Flovia** and/or **OpenRouter** (OpenAI-compatible). You can set one as default and optionally configure the other as fallback.
 
-- `FLOVIA_API_KEY` or `LLM_API_KEY`: API key
-- `FLOVIA_API_BASE` or `LLM_API_BASE`: base URL (default `https://api.openai.com/v1`)
-- `FLOVIA_MODEL` or `LLM_MODEL`: model name (default `gpt-4o-mini`)
+**Provider selection**
+- `LLM_PROVIDER=flovia` or `openrouter` (default: `flovia` when Flovia is configured; otherwise `openrouter` if only OpenRouter is configured)
+- `LLM_FALLBACK_PROVIDER=openrouter` or `flovia` (optional). If the primary provider fails, the app tries the fallback.
+
+**Flovia**
+- `FLOVIA_API_KEY=flv_...`
+- `FLOVIA_API_BASE=https://api.flovia.dev` (default)
+- `FLOVIA_MODEL=gpt-6-luna` (default)
+
+**OpenRouter**
+- `OPENROUTER_API_KEY=...`
+- `OPENROUTER_API_BASE=https://openrouter.ai/api/v1` (default)
+- `OPENROUTER_MODEL=openai/gpt-4o-mini` (example; use any OpenRouter model ID)
+- `OPENROUTER_SITE_URL=https://your-app-domain` (optional, recommended by OpenRouter)
+- `OPENROUTER_APP_NAME=vibecodechkr` (optional)
+
+Notes:
+- Flovia uses `POST /openai/v1/responses` (handled automatically).
+- OpenRouter uses OpenAI-compatible `POST /chat/completions`.
 
 Cost/quote tuning:
 - `LLM_INPUT_COST_PER_1M` (default `0.15`)
@@ -73,6 +89,7 @@ Cost/quote tuning:
    - `FLOVIA_API_KEY=flv_...`
    - `FLOVIA_API_BASE=https://api.flovia.dev`
    - `FLOVIA_MODEL=gpt-6-luna` (or another model available to your account)
+   - `LLM_PROVIDER=flovia` (optional; default when Flovia is configured)
 3. Redeploy. The app will use Flovia for **Paid LLM review** runs.
 
 Notes:
@@ -81,6 +98,27 @@ Notes:
 
 ```bash
 curl -sS https://api.flovia.dev/openai/v1/models   -H "Authorization: Bearer $FLOVIA_API_KEY"
+```
+
+## OpenRouter option (default or fallback)
+
+Set OpenRouter env vars (Render -> Environment):
+
+```env
+OPENROUTER_API_KEY=...
+OPENROUTER_MODEL=openai/gpt-4o-mini
+OPENROUTER_API_BASE=https://openrouter.ai/api/v1
+```
+
+Use as default:
+```env
+LLM_PROVIDER=openrouter
+```
+
+Or keep Flovia as default and use OpenRouter as fallback:
+```env
+LLM_PROVIDER=flovia
+LLM_FALLBACK_PROVIDER=openrouter
 ```
 
 ## ETH payments (recommended: Base)

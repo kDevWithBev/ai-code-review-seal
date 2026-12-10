@@ -9,11 +9,15 @@ from .config import (
     LLM_API_BASE,
     LLM_API_KEY,
     LLM_MODEL,
+    LLM_PRIMARY,
+    LLM_FALLBACK,
     LLM_INPUT_COST_PER_1M,
     LLM_OUTPUT_COST_PER_1M,
     LLM_ESTIMATED_OUTPUT_TOKENS,
     LLM_SERVICE_MARKUP_PERCENT,
     LLM_MIN_CHARGE_USD,
+    OPENROUTER_SITE_URL,
+    OPENROUTER_APP_NAME,
 )
 
 
@@ -329,10 +333,8 @@ def estimate_llm_cost(files: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
-def _is_flovia_api() -> bool:
-    base = (LLM_API_BASE or "").lower()
-    provider = (os.environ.get("LLM_PROVIDER") or "").lower()
-    return provider == "flovia" or "api.flovia.dev" in base
+def _is_flovia_provider(provider: str, base: str) -> bool:
+    return (provider or "").lower() == "flovia" or "api.flovia.dev" in (base or "").lower()
 
 
 def _extract_openai_responses_text(data: Dict[str, Any]) -> str:
@@ -355,9 +357,109 @@ class LLMReviewError(Exception):
     pass
 
 
+def _configured_providers() -> List[Dict[str, str]]:
+    providers: List[Dict[str, str]] = []
+    seen = set()
+    for cfg in (LLM_PRIMARY, LLM_FALLBACK):
+        if not cfg:
+            continue
+        name = cfg.get("provider")
+        if not name or name in seen or not cfg.get("api_key"):
+            continue
+        seen.add(name)
+        providers.append(cfg)
+    return providers
+
+
+async def _llm_review_with_provider(cfg: Dict[str, str], system: str, user: str) -> Dict[str, Any]:
+    provider = cfg.get("provider") or "openai-compatible"
+    api_key = cfg.get("api_key") or ""
+    api_base = (cfg.get("api_base") or "").rstrip("/")
+    model = cfg.get("model") or LLM_MODEL
+    meta: Dict[str, Any] = {"provider": provider, "model": model, "endpoint": None}
+
+    async with httpx.AsyncClient(timeout=120) as client:
+        if _is_flovia_provider(provider, api_base):
+            endpoint = f"{api_base}/openai/v1/responses"
+            op_id = "op_review_" + uuid.uuid4().hex[:24]
+            payload = {
+                "model": model,
+                "input": user,
+                "instructions": system,
+                "max_output_tokens": min(2000, max(200, LLM_ESTIMATED_OUTPUT_TOKENS)),
+            }
+            meta.update({"endpoint": endpoint, "operation_id": op_id})
+            r = await client.post(
+                endpoint,
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                    "Flovia-Operation-Id": op_id,
+                },
+                json=payload,
+            )
+            if r.status_code >= 400:
+                detail = ""
+                try:
+                    err = r.json()
+                    detail = err.get("error", {}).get("message") or err.get("detail") or err.get("message") or ""
+                except Exception:
+                    detail = (r.text or "")[:200]
+                raise LLMReviewError(f"Flovia LLM request failed (HTTP {r.status_code}). {detail}".strip())
+            data = r.json()
+            meta.update({
+                "response_id": data.get("id"),
+                "status": data.get("status"),
+                "generation_code": data.get("generation_code"),
+                "created_at": data.get("created_at"),
+            })
+            content = _extract_openai_responses_text(data)
+            if not content:
+                status = data.get("status")
+                gcode = data.get("generation_code") or data.get("error", {}).get("code")
+                raise LLMReviewError(f"Flovia LLM response did not contain review text (status={status}, code={gcode}).")
+        else:
+            endpoint = f"{api_base}/chat/completions"
+            meta.update({"endpoint": endpoint})
+            headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+            # OpenRouter recommends these headers; harmless elsewhere.
+            if "openrouter.ai" in api_base.lower() or provider.lower() == "openrouter":
+                if OPENROUTER_SITE_URL:
+                    headers["HTTP-Referer"] = OPENROUTER_SITE_URL
+                if OPENROUTER_APP_NAME:
+                    headers["X-Title"] = OPENROUTER_APP_NAME
+            r = await client.post(
+                endpoint,
+                headers=headers,
+                json={
+                    "model": model,
+                    "temperature": 0.1,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user},
+                    ],
+                },
+            )
+            if r.status_code >= 400:
+                detail = ""
+                try:
+                    err = r.json()
+                    detail = err.get("error", {}).get("message") or err.get("detail") or err.get("message") or ""
+                except Exception:
+                    detail = (r.text or "")[:200]
+                raise LLMReviewError(f"LLM request failed ({provider}, HTTP {r.status_code}). {detail}".strip())
+            data = r.json()
+            meta.update({"response_id": data.get("id"), "model": data.get("model") or model})
+            content = (((data.get("choices") or [{}])[0]).get("message") or {}).get("content") or ""
+
+    return {"content": content, "meta": meta}
+
+
 async def llm_review(files: List[Dict[str, Any]], heuristic: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Run LLM-assisted review. Raises LLMReviewError when configured but the LLM call fails."""
-    if not LLM_API_KEY:
+    """Run LLM-assisted review. Tries primary provider, then optional fallback."""
+    providers = _configured_providers()
+    if not providers:
         return None
 
     patch_text, _included = _build_llm_patch_payload(files)
@@ -378,88 +480,26 @@ async def llm_review(files: List[Dict[str, Any]], heuristic: Dict[str, Any]) -> 
         f"{heuristic.get('findings', [])[:20]}\n\nPATCHES:\n" + patch_text
     )
 
-    meta: Dict[str, Any] = {
-        "provider": "flovia" if _is_flovia_api() else "openai-compatible",
-        "model": LLM_MODEL,
-        "endpoint": None,
-    }
+    errors: List[str] = []
+    result: Optional[Dict[str, Any]] = None
+    for i, cfg in enumerate(providers):
+        try:
+            result = await _llm_review_with_provider(cfg, system, user)
+            break
+        except LLMReviewError as e:
+            errors.append(str(e))
+            if i == len(providers) - 1:
+                if len(errors) == 1:
+                    raise
+                raise LLMReviewError("Primary LLM failed; fallback also failed. " + " | ".join(errors))
+        except Exception as e:
+            errors.append(f"LLM review failed ({cfg.get('provider')}): {e.__class__.__name__}")
+            if i == len(providers) - 1:
+                raise LLMReviewError("Primary LLM failed; fallback also failed. " + " | ".join(errors))
 
-    try:
-        async with httpx.AsyncClient(timeout=120) as client:
-            if _is_flovia_api():
-                payload = {
-                    "model": LLM_MODEL,
-                    "input": user,
-                    "instructions": system,
-                    "max_output_tokens": min(2000, max(200, LLM_ESTIMATED_OUTPUT_TOKENS)),
-                }
-                op_id = "op_review_" + uuid.uuid4().hex[:24]
-                endpoint = f"{LLM_API_BASE.rstrip('/')}/openai/v1/responses"
-                meta.update({"endpoint": endpoint, "operation_id": op_id})
-                r = await client.post(
-                    endpoint,
-                    headers={
-                        "Authorization": f"Bearer {LLM_API_KEY}",
-                        "Content-Type": "application/json",
-                        "Flovia-Operation-Id": op_id,
-                    },
-                    json=payload,
-                )
-                if r.status_code >= 400:
-                    detail = ""
-                    try:
-                        err = r.json()
-                        detail = err.get("error", {}).get("message") or err.get("detail") or err.get("message") or ""
-                    except Exception:
-                        detail = (r.text or "")[:200]
-                    raise LLMReviewError(f"Flovia LLM request failed (HTTP {r.status_code}). {detail}".strip())
-                data = r.json()
-                meta.update({
-                    "response_id": data.get("id"),
-                    "status": data.get("status"),
-                    "generation_code": data.get("generation_code"),
-                    "created_at": data.get("created_at"),
-                })
-                content = _extract_openai_responses_text(data)
-                if not content:
-                    # may be pending/unknown/incomplete response shape
-                    status = data.get("status")
-                    gcode = data.get("generation_code") or data.get("error", {}).get("code")
-                    raise LLMReviewError(f"Flovia LLM response did not contain review text (status={status}, code={gcode}).")
-            else:
-                endpoint = f"{LLM_API_BASE.rstrip('/')}/chat/completions"
-                meta.update({"endpoint": endpoint})
-                r = await client.post(
-                    endpoint,
-                    headers={"Authorization": f"Bearer {LLM_API_KEY}", "Content-Type": "application/json"},
-                    json={
-                        "model": LLM_MODEL,
-                        "temperature": 0.1,
-                        "response_format": {"type": "json_object"},
-                        "messages": [
-                            {"role": "system", "content": system},
-                            {"role": "user", "content": user},
-                        ],
-                    },
-                )
-                if r.status_code >= 400:
-                    detail = ""
-                    try:
-                        err = r.json()
-                        detail = err.get("error", {}).get("message") or err.get("detail") or err.get("message") or ""
-                    except Exception:
-                        detail = (r.text or "")[:200]
-                    raise LLMReviewError(f"LLM request failed (HTTP {r.status_code}). {detail}".strip())
-                data = r.json()
-                meta.update({
-                    "response_id": data.get("id"),
-                    "model": data.get("model") or LLM_MODEL,
-                })
-                content = data["choices"][0]["message"]["content"]
-    except LLMReviewError:
-        raise
-    except Exception as e:
-        raise LLMReviewError(f"LLM review failed: {e.__class__.__name__}")
+    assert result is not None
+    content = result["content"]
+    meta = result["meta"]
 
     import json
     try:
