@@ -6,7 +6,8 @@ def _sev_badge(sev: str) -> str:
     return sev.upper()
 
 
-def build_report_md(review: Dict[str, Any], findings: List[Dict[str, Any]]) -> str:
+def build_report_md(review: Dict[str, Any], findings: List[Dict[str, Any]], result_meta: Dict[str, Any] | None = None) -> str:
+    result_meta = result_meta or {}
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
     repo = f"{review['repo_owner']}/{review['repo_name']}"
     pr_line = f"- PR: #{review['pr_number']}\n" if review.get("pr_number") else ""
@@ -71,6 +72,53 @@ def build_report_md(review: Dict[str, Any], findings: List[Dict[str, Any]]) -> s
     lines.append("## Independent review summary")
     lines.append(review.get("summary") or "No summary.")
     lines.append("")
+
+    coverage = result_meta.get("coverage") or {}
+    checks = result_meta.get("checks") or {}
+    if coverage or checks or result_meta.get("llm_checks_performed") or result_meta.get("llm_limitations"):
+        lines.append("## Safety checks & coverage")
+        if checks:
+            lines.append(f"- Heuristic checks: {'yes' if checks.get('heuristic') else 'no'}")
+            lines.append(f"- LLM review: {'yes' if checks.get('llm') else 'no'}")
+            lines.append(f"- Dependency manifest scan: {'yes' if checks.get('dependency_scan') else 'no'}")
+            lines.append(f"- OSV vulnerability lookup (best effort): {'yes' if checks.get('osv_lookup_best_effort') else 'no'}")
+            lines.append(f"- Full changed-file context fetched (best effort): {'yes' if checks.get('full_file_context_best_effort') else 'no'}")
+            lines.append(f"- Secret redaction before LLM: {'yes' if checks.get('secret_redaction_before_llm') else 'no'}")
+        if coverage:
+            lines.append(f"- Files changed/reviewed: {coverage.get('files_changed', 0)}")
+            lines.append(f"- Files with full context included: {coverage.get('files_with_full_context', 0)}")
+            lines.append(f"- Potential secrets redacted before LLM: {coverage.get('llm_context_redactions', 0)}")
+            if coverage.get('dependency_findings') is not None:
+                lines.append(f"- Dependency/supply-chain findings: {coverage.get('dependency_findings', 0)}")
+            if coverage.get('osv_findings') is not None:
+                lines.append(f"- OSV-known dependency findings: {coverage.get('osv_findings', 0)}")
+            skipped = coverage.get('skipped_context_files') or []
+            if skipped:
+                lines.append("- Some files were skipped for full-context fetch (size/binary/access): " + ", ".join([f"`{x.get('file')}` ({x.get('reason')})" for x in skipped[:5]]))
+        llm_checks = result_meta.get('llm_checks_performed') or []
+        if llm_checks:
+            lines.append("- LLM checklist areas covered: " + ", ".join(llm_checks[:12]))
+        llm_limits = result_meta.get('llm_limitations') or []
+        if llm_limits:
+            lines.append("- Limitations / needs human review: " + " | ".join(llm_limits[:6]))
+        lines.append("- Not performed: runtime testing, penetration testing, proof-of-exploit, or full private dependency audit.")
+        lines.append("")
+    comp = result_meta.get("comparison") or {}
+    if comp:
+        lines.append("## What changed since previous review")
+        lines.append(f"- Previous findings: {comp.get('previous_count', 0)}")
+        lines.append(f"- Current findings: {comp.get('current_count', 0)}")
+        lines.append(f"- Fixed: {comp.get('fixed_count', 0)}")
+        lines.append(f"- Still open: {comp.get('still_open_count', 0)}")
+        lines.append(f"- New: {comp.get('new_count', 0)}")
+        for label, key in [("Fixed", "fixed"), ("Still open", "still_open"), ("New", "new")]:
+            items = comp.get(key) or []
+            if items:
+                lines.append(f"- {label} examples:")
+                for it in items[:5]:
+                    lines.append(f"  - [{(it.get('severity') or 'info').upper()}] {it.get('file') or 'repo'}: {it.get('message')}")
+        lines.append("")
+
     lines.append("## Findings & Recommended Actions")
     if not findings:
         lines.append("No issues were detected by the automated checks.")

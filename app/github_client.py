@@ -121,3 +121,43 @@ async def fetch_commit_files(owner: str, repo: str, sha: str) -> List[Dict[str, 
             _raise_for_github_error(r, "GitHub API error fetching commit")
         data = r.json()
         return data.get("files", [])
+
+
+async def fetch_file_text(owner: str, repo: str, path: str, ref: str, max_bytes: int = 120000) -> Dict[str, Any]:
+    """Fetch a file's text content at ref via GitHub contents API. Returns metadata; text may be None when skipped."""
+    url = f"{GITHUB_API}/repos/{owner}/{repo}/contents/{path.lstrip('/') }"
+    async with httpx.AsyncClient(timeout=30) as client:
+        r = await client.get(url, headers=_headers(), params={"ref": ref})
+        if r.status_code >= 400:
+            return {"path": path, "skipped": True, "reason": f"http_{r.status_code}"}
+        data = r.json()
+    if not isinstance(data, dict) or data.get("type") != "file":
+        return {"path": path, "skipped": True, "reason": "not_a_file"}
+    size = int(data.get("size") or 0)
+    if size > max_bytes:
+        return {"path": path, "skipped": True, "reason": "too_large", "size": size}
+    content = data.get("content") or ""
+    encoding = data.get("encoding") or ""
+    if encoding == "base64":
+        import base64
+        try:
+            raw = base64.b64decode(content, validate=False)
+        except Exception:
+            return {"path": path, "skipped": True, "reason": "base64_decode_error", "size": size}
+        # skip likely binary
+        if b"" in raw[:4096]:
+            return {"path": path, "skipped": True, "reason": "binary", "size": size}
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            try:
+                text = raw.decode("latin-1")
+            except Exception:
+                return {"path": path, "skipped": True, "reason": "decode_error", "size": size}
+        return {"path": path, "skipped": False, "reason": None, "size": size, "text": text}
+    # fallback for plain content
+    if isinstance(content, str) and content:
+        if len(content.encode("utf-8", errors="ignore")) > max_bytes:
+            return {"path": path, "skipped": True, "reason": "too_large", "size": size}
+        return {"path": path, "skipped": False, "reason": None, "size": size, "text": content}
+    return {"path": path, "skipped": True, "reason": "no_content", "size": size}

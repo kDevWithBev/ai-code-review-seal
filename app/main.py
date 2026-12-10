@@ -1,6 +1,7 @@
 import json
 import os
 import uuid
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -30,6 +31,7 @@ from .github_client import (
     fetch_latest_commit_sha,
     fetch_pr,
     fetch_pr_files,
+    fetch_file_text,
     parse_github_input,
 )
 from .reporting import build_report_md
@@ -80,6 +82,33 @@ def _get_findings(review_id: str) -> List[Dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+def _finding_key(f: Dict[str, Any]) -> tuple:
+    return (
+        (f.get("severity") or "").lower(),
+        (f.get("category") or "").lower(),
+        f.get("file") or "",
+        (f.get("message") or "").strip()[:200],
+    )
+
+
+def _compare_findings(previous: List[Dict[str, Any]], current: List[Dict[str, Any]]) -> Dict[str, Any]:
+    prev_keys = {_finding_key(f) for f in previous}
+    cur_keys = {_finding_key(f) for f in current}
+    fixed = [f for f in previous if _finding_key(f) not in cur_keys]
+    still_open = [f for f in current if _finding_key(f) in prev_keys]
+    new = [f for f in current if _finding_key(f) not in prev_keys]
+    return {
+        "previous_count": len(previous),
+        "current_count": len(current),
+        "fixed_count": len(fixed),
+        "still_open_count": len(still_open),
+        "new_count": len(new),
+        "fixed": fixed[:20],
+        "still_open": still_open[:20],
+        "new": new[:20],
+    }
+
+
 def _get_seal_for_review(review_id: str) -> Optional[Dict[str, Any]]:
     with db() as conn:
         row = conn.execute("SELECT * FROM seals WHERE review_id = ? ORDER BY created_at DESC LIMIT 1", (review_id,)).fetchone()
@@ -90,6 +119,34 @@ def _get_seal(seal_id: str) -> Optional[Dict[str, Any]]:
     with db() as conn:
         row = conn.execute("SELECT * FROM seals WHERE id = ?", (seal_id,)).fetchone()
     return _row_to_dict(row) if row else None
+
+
+def _should_fetch_full_file(path: str) -> bool:
+    base = (path or "").rsplit("/", 1)[-1].lower()
+    ext = ('.' + base.rsplit('.',1)[-1]) if '.' in base else ''
+    allow_ext = {'.py','.js','.ts','.tsx','.jsx','.go','.rs','.rb','.php','.java','.kt','.swift','.c','.cc','.cpp','.h','.cs','.sh','.sql','.vue','.svelte','.yml','.yaml','.toml','.json','.env','.conf','.md','.txt'}
+    names = {'dockerfile','package.json','requirements.txt','pyproject.toml','cargo.toml','go.mod','gemfile','composer.json','render.yaml','render.yml'}
+    return base in names or ext in allow_ext
+
+
+async def _enrich_files_with_content(owner: str, repo: str, ref: str, files: List[Dict[str, Any]]) -> Dict[str, Any]:
+    enriched = []
+    full_files = 0
+    skipped = []
+    for f in files:
+        item = dict(f)
+        name = item.get("filename") or item.get("path")
+        status = (item.get("status") or "").lower()
+        if name and ref and status != "removed" and _should_fetch_full_file(name):
+            info = await fetch_file_text(owner, repo, name, ref)
+            if not info.get("skipped") and info.get("text"):
+                item["content_text"] = info["text"]
+                item["content_size"] = info.get("size")
+                full_files += 1
+            else:
+                skipped.append({"file": name, "reason": info.get("reason")})
+        enriched.append(item)
+    return {"files": enriched, "full_files_fetched": full_files, "skipped_content": skipped[:30]}
 
 
 async def _resolve_target(owner: str, repo: str, pr_number: Optional[int], ref: Optional[str]):
@@ -104,7 +161,8 @@ async def _resolve_target(owner: str, repo: str, pr_number: Optional[int], ref: 
     else:
         head_sha = await fetch_latest_commit_sha(owner, repo, ref)
         files = await fetch_commit_files(owner, repo, head_sha)
-    return head_sha, resolved_ref, files
+    enrich = await _enrich_files_with_content(owner, repo, head_sha or resolved_ref or ref or "HEAD", files)
+    return head_sha, resolved_ref, enrich["files"], enrich
 
 
 def _llm_allowed(billing_token: Optional[str]) -> bool:
@@ -221,7 +279,7 @@ async def _run_review(
     review_id = "rev_" + uuid.uuid4().hex[:12]
     created = now_iso()
 
-    head_sha, resolved_ref, files = await _resolve_target(owner, repo, pr_number, ref)
+    head_sha, resolved_ref, files, context = await _resolve_target(owner, repo, pr_number, ref)
 
     cost_estimate = None
     if mode == "llm":
@@ -244,6 +302,7 @@ async def _run_review(
             "fee_usd": priced.get("fee_usd"),
             "total_usd": priced.get("total_usd"),
             "estimated_total_usd": priced.get("total_usd"),
+            "context": context,
             "payment_note": "Owner billing-token bypass (no ETH payment charged)." if (billing_token and not quote) else None,
         }
         if quote and quote.get("estimate_json"):
@@ -252,6 +311,7 @@ async def _run_review(
                 paid_est["paid_quote_id"] = quote["id"]
                 paid_est["paid_tx_hash"] = quote.get("tx_hash")
                 paid_est["bundle_remaining_before_this_run"] = quote.get("bundle_remaining")
+                paid_est["context"] = context
                 cost_estimate = paid_est
             except Exception:
                 pass
@@ -264,6 +324,9 @@ async def _run_review(
         )
 
     heur = heuristic_review(files)
+    from .reviewer import _dependency_findings, osv_check_dependencies
+    dep_findings = [asdict(f) for f in _dependency_findings(files)]
+    osv_findings = [asdict(f) for f in await osv_check_dependencies(files)]
     llm = None
     if mode == "llm":
         if not _llm_available():
@@ -272,7 +335,29 @@ async def _run_review(
             llm = await llm_review(files, heur)
         except LLMReviewError as e:
             raise GitHubError(str(e))
-    result = merge_reviews(heur, llm)
+    result = merge_reviews(heur, llm, extra_findings=dep_findings + osv_findings)
+    result["coverage"] = {
+        "files_changed": len(files),
+        "files_with_full_context": context.get("full_files_fetched", 0),
+        "skipped_context_files": context.get("skipped_content", [])[:10],
+        "dependency_findings": len(dep_findings),
+        "osv_findings": len(osv_findings),
+        "llm_context_redactions": ((llm or {}).get("meta") or {}).get("context", {}).get("redactions", 0) if isinstance(llm, dict) else 0,
+    }
+    result["checks"] = {
+        "heuristic": True,
+        "llm": mode == "llm",
+        "dependency_scan": True,
+        "osv_lookup_best_effort": True,
+        "full_file_context_best_effort": True,
+        "secret_redaction_before_llm": mode == "llm",
+    }
+    if parent_review_id:
+        try:
+            prev = _get_findings(parent_review_id)
+            result["comparison"] = _compare_findings(prev, result.get("findings", []))
+        except Exception:
+            pass
     if mode == "llm" and llm is None:
         # Should not happen when configured; keep explicit.
         raise GitHubError("Paid LLM review did not produce an LLM result. Check LLM configuration and redeploy to latest version.")
@@ -297,15 +382,15 @@ async def _run_review(
         "seal_eligible": seal_eligible,
         "cost_estimate": cost_estimate,
     }
-    report_md = build_report_md(review_row, result["findings"])
+    report_md = build_report_md(review_row, result["findings"], result_meta=result)
     report_path = REPORTS_DIR / f"{review_id}.md"
     report_path.write_text(report_md, encoding="utf-8")
 
     status = "passed" if passed else "failed"
     with db() as conn:
         conn.execute(
-            """UPDATE reviews SET updated_at=?, status=?, passed=?, score=?, summary=?, report_md=?, report_path=?, seal_eligible=? WHERE id=?""",
-            (now_iso(), status, 1 if passed else 0, result["score"], result["summary"], report_md, str(report_path), seal_eligible, review_id),
+            """UPDATE reviews SET updated_at=?, status=?, passed=?, score=?, summary=?, report_md=?, report_path=?, seal_eligible=?, cost_estimate_json=? WHERE id=?""",
+            (now_iso(), status, 1 if passed else 0, result["score"], result["summary"], report_md, str(report_path), seal_eligible, json.dumps(cost_estimate) if cost_estimate else None, review_id),
         )
         for f in result["findings"]:
             conn.execute(
@@ -321,7 +406,7 @@ async def _run_review(
         seal = _issue_seal(review_id)
         if seal:
             review_row["seal_id"] = seal["id"]
-            report_md = build_report_md(review_row, result["findings"])
+            report_md = build_report_md(review_row, result["findings"], result_meta=result)
             report_path.write_text(report_md, encoding="utf-8")
             with db() as conn:
                 conn.execute("UPDATE reviews SET report_md=?, report_path=? WHERE id=?", (report_md, str(report_path), review_id))
@@ -439,14 +524,16 @@ async def estimate(
     try:
         owner, repo, pr_from_url = parse_github_input(repo_url, pr_num)
         pr_final = pr_from_url or pr_num
-        head_sha, resolved_ref, files = await _resolve_target(owner, repo, pr_final, ref_val)
+        head_sha, resolved_ref, files, context = await _resolve_target(owner, repo, pr_final, ref_val)
         eth_usd = None
         try:
             from .payments import fetch_eth_usd_price
             eth_usd = await fetch_eth_usd_price()
         except Exception:
             eth_usd = None
-        return _estimate_payload(owner, repo, pr_final, resolved_ref, head_sha, files, eth_usd=eth_usd)
+        payload = _estimate_payload(owner, repo, pr_final, resolved_ref, head_sha, files, eth_usd=eth_usd)
+        payload["context"] = {"full_files_fetched": context.get("full_files_fetched", 0), "files_changed": len(files)}
+        return payload
     except GitHubError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -466,7 +553,7 @@ async def create_quote(
         wallet = normalize_address(wallet_address)
         owner, repo, pr_from_url = parse_github_input(repo_url, pr_num)
         pr_final = pr_from_url or pr_num
-        head_sha, resolved_ref, files = await _resolve_target(owner, repo, pr_final, ref_val)
+        head_sha, resolved_ref, files, _context = await _resolve_target(owner, repo, pr_final, ref_val)
         from .payments import fetch_eth_usd_price
         eth_usd = await fetch_eth_usd_price()
         est = _estimate_payload(owner, repo, pr_final, resolved_ref, head_sha, files, eth_usd=eth_usd)

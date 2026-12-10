@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import re
@@ -285,30 +286,74 @@ def heuristic_review(files: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
-def _build_llm_patch_payload(files: List[Dict[str, Any]], max_files: int = 40, max_total_chars: int = 30000) -> Tuple[str, List[str]]:
+def redact_sensitive_text(text: str) -> Tuple[str, int]:
+    """Redact likely secrets before sending code to an LLM."""
+    if not text:
+        return text, 0
+    redactions = 0
+    out = text
+    patterns = [
+        r"AKIA[0-9A-Z]{16}",
+        r"-----BEGIN (?:RSA|EC|OPENSSH|DSA) PRIVATE KEY-----[\s\S]*?-----END (?:RSA|EC|OPENSSH|DSA) PRIVATE KEY-----",
+        r"ghp_[A-Za-z0-9]{20,}",
+        r"github_pat_[A-Za-z0-9_]{20,}",
+        r"xox[baprs]-[A-Za-z0-9-]{10,}",
+        r"sk_live_[A-Za-z0-9]{16,}",
+        r"sk-[A-Za-z0-9]{20,}",
+        r"(?i)bearer\s+[A-Za-z0-9_\-.]{20,}",
+    ]
+    for pat in patterns:
+        out, n = re.subn(pat, "[REDACTED_SECRET]", out)
+        redactions += n
+    # key/value secrets
+    def _kv(m):
+        nonlocal redactions
+        redactions += 1
+        return m.group(1) + "[REDACTED_SECRET]" + (m.group(3) or "")
+    out = re.sub(r"(?i)(api[_-]?key|secret|password|access[_-]?token|auth[_-]?token|private[_-]?key\s*[:=]\s*)['\"]?([A-Za-z0-9_\-./+=]{10,})('?[\"']?)", _kv, out)
+    return out, redactions
+
+
+def _build_llm_patch_payload(files: List[Dict[str, Any]], max_files: int = 40, max_total_chars: int = 45000) -> Tuple[str, List[str], Dict[str, Any]]:
     chunks = []
     included = []
     total = 0
+    redactions = 0
+    full_files_used = 0
     for f in files[:max_files]:
         name = f.get("filename") or "(unknown)"
         patch = f.get("patch") or ""
-        if not patch:
+        content = f.get("content_text") or ""
+        if not patch and not content:
             continue
-        snippet = patch[:4000]
-        block = f"FILE: {name}\n{snippet}\n"
+        parts = [f"FILE: {name}", f"STATUS: {f.get('status','modified')}", f"CHANGES: +{int(f.get('additions') or 0)}/-{int(f.get('deletions') or 0)}"]
+        if patch:
+            p = patch[:4000]
+            p, n = redact_sensitive_text(p)
+            redactions += n
+            parts.append("DIFF:\n" + p)
+        if content:
+            # Include full changed file content when available (size capped) for better context.
+            c = content[:8000]
+            c, n = redact_sensitive_text(c)
+            redactions += n
+            parts.append("FULL_FILE_CONTEXT (possibly truncated):\n" + c)
+            full_files_used += 1
+        block = "\n".join(parts) + "\n"
         if total + len(block) > max_total_chars:
             break
         chunks.append(block)
         included.append(name)
         total += len(block)
-    return "\n---\n".join(chunks), included
+    meta = {"redactions": redactions, "full_files_used": full_files_used, "payload_chars": total}
+    return "\n---\n".join(chunks), included, meta
 
 
 def estimate_llm_cost(files: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Estimate LLM review cost before running it. Heuristic token estimate (~4 chars/token)."""
-    patch_text, included = _build_llm_patch_payload(files)
+    patch_text, included, ctx_meta = _build_llm_patch_payload(files)
     # Prompt overhead (instructions + schema) rough fixed cost.
-    overhead_chars = 1800
+    overhead_chars = 2200
     input_chars = overhead_chars + len(patch_text)
     est_input_tokens = max(1, math.ceil(input_chars / 4))
     est_output_tokens = LLM_ESTIMATED_OUTPUT_TOKENS
@@ -329,6 +374,8 @@ def estimate_llm_cost(files: List[Dict[str, Any]]) -> Dict[str, Any]:
         "service_markup_percent": LLM_SERVICE_MARKUP_PERCENT,
         "estimated_total_usd": round(total, 2),
         "min_charge_usd": LLM_MIN_CHARGE_USD,
+        "context_full_files": ctx_meta.get("full_files_used", 0),
+        "redactions_before_llm": ctx_meta.get("redactions", 0),
         "note": "Estimate only. Actual cost depends on model pricing, diff size, and output length.",
     }
 
@@ -456,28 +503,111 @@ async def _llm_review_with_provider(cfg: Dict[str, str], system: str, user: str)
     return {"content": content, "meta": meta}
 
 
+def _dependency_findings(files: List[Dict[str, Any]]) -> List[Finding]:
+    findings: List[Finding] = []
+    for f in files:
+        name = (f.get("filename") or "").lower()
+        base = name.rsplit("/", 1)[-1]
+        patch = f.get("patch") or ""
+        content = f.get("content_text") or ""
+        text = "\n".join([patch, content])
+        if base in MANIFESTS or base in LOCKFILES:
+            # Look for suspicious signals
+            if re.search(r"(?i)(git\+http|http://|file:|\.tar\.gz|\.tgz)", patch):
+                _add(findings, severity="medium", category="supply-chain", file=f.get("filename"), line=None,
+                     message="Dependency source uses a URL/file/git reference; verify it is trusted and pinned.",
+                     recommendation="Prefer pinned, trusted registry versions. Review the referenced source and pin to an immutable commit/hash.")
+            if base == "package.json" and re.search(r'"(latest|\*|\^0\.|~0\.)"', patch):
+                _add(findings, severity="low", category="supply-chain", file=f.get("filename"), line=None,
+                     message="Package manifest may include loose/floating dependency versions.",
+                     recommendation="Pin exact or vetted version ranges and use lockfiles. Review new packages for trust and maintenance.")
+            if base == "requirements.txt" and re.search(r"(?m)^[+ ]?\s*[A-Za-z0-9_.-]+\s*(>=|~=)?\s*$", patch):
+                _add(findings, severity="low", category="supply-chain", file=f.get("filename"), line=None,
+                     message="Python dependency appears unpinned.",
+                     recommendation="Pin dependency versions and scan with pip-audit/osv-scanner.")
+            # High-signal risky npm packages (typosquatting/common abuse not covered, just risky install scripts note)
+            if base == "package.json" and re.search(r'"(postinstall|preinstall|install)"\s*:', text):
+                _add(findings, severity="medium", category="supply-chain", file=f.get("filename"), line=None,
+                     message="Package scripts include install/postinstall hooks.",
+                     recommendation="Ensure install scripts are necessary and safe. Install hooks are a common supply-chain attack vector.")
+    return findings
+
+
+async def osv_check_dependencies(files: List[Dict[str, Any]]) -> List[Finding]:
+    """Best-effort OSV check for added dependencies in supported manifests."""
+    findings: List[Finding] = []
+    queries = []
+    query_meta = []
+    for f in files:
+        name = (f.get("filename") or "")
+        base = name.rsplit("/", 1)[-1].lower()
+        patch = f.get("patch") or ""
+        added = "\n".join(l[1:] for l in patch.splitlines() if l.startswith("+") and not l.startswith("+++"))
+        if base == "requirements.txt":
+            for m in re.finditer(r"(?m)^\s*([A-Za-z0-9_.-]+)==([A-Za-z0-9_.+-]+)\s*$", added):
+                pkg, ver = m.group(1), m.group(2)
+                queries.append({"package": {"name": pkg.lower(), "ecosystem": "PyPI"}, "version": ver})
+                query_meta.append((name, "PyPI", pkg, ver))
+        elif base == "package.json":
+            # simple extraction from added lines in diff
+            for m in re.finditer(r'"(@?[A-Za-z0-9_.\-/]+)"\s*:\s*"([0-9][^"\s]*)"', added):
+                pkg, ver = m.group(1), m.group(2).lstrip("^~")
+                if "/" in pkg and not pkg.startswith("@"):
+                    continue
+                queries.append({"package": {"name": pkg, "ecosystem": "npm"}, "version": ver})
+                query_meta.append((name, "npm", pkg, ver))
+        if len(queries) >= 25:
+            break
+    if not queries:
+        return findings
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            r = await client.post("https://api.osv.dev/v1/querybatch", json={"queries": queries})
+            if r.status_code >= 400:
+                return findings
+            data = r.json()
+    except Exception:
+        return findings
+    results = data.get("results") or []
+    for (fname, eco, pkg, ver), res in zip(query_meta, results):
+        vulns = (res or {}).get("vulns") or []
+        if not vulns:
+            continue
+        ids = [v.get("id") for v in vulns[:3] if v.get("id")]
+        sev = "high" if len(vulns) >= 1 else "medium"
+        _add(findings, severity=sev, category="supply-chain", file=fname, line=None,
+             message=f"Dependency {pkg}@{ver} ({eco}) has known vulnerability record(s): {', '.join(ids) or str(len(vulns)) + ' issue(s)'}",
+             recommendation="Update to a patched version and review the advisory details before merging.")
+    return findings
+
+
 async def llm_review(files: List[Dict[str, Any]], heuristic: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Run LLM-assisted review. Tries primary provider, then optional fallback."""
     providers = _configured_providers()
     if not providers:
         return None
 
-    patch_text, _included = _build_llm_patch_payload(files)
+    patch_text, _included, ctx_meta = _build_llm_patch_payload(files)
     if not patch_text:
-        return {"summary": "No reviewable diff text was available for LLM review.", "findings": [], "engine": "llm"}
+        return {"summary": "No reviewable diff text was available for LLM review.", "findings": [], "engine": "llm", "meta": {"context": ctx_meta}}
 
     system = (
-        "You are a strict application security code reviewer. "
-        "Given diff patches, return JSON ONLY with keys: summary (string), findings (array). "
-        "Each finding: severity (critical|high|medium|low|info), category, file, line (string|null), "
-        "message, recommendation. Focus on real security issues: secrets, auth, injection, XSS, SSRF, "
-        "path traversal, insecure crypto, deserialization, misconfig. "
-        "Avoid false positives: do not flag pattern definitions inside a scanner/reviewer, docs/examples, "
-        "or normal container binding to 0.0.0.0. Do not invent files."
+        "You are a strict application security code reviewer for an independent third-party verifier. "
+        "Review for user safety and typical real-world security issues. "
+        "Use this checklist: secrets/credentials exposure, auth/access control, input validation, injection (SQL/command/template), "
+        "XSS/unsafe HTML, SSRF/path traversal/file handling, insecure deserialization, crypto/TLS mistakes, dependency/supply-chain risk, "
+        "dangerous config/debug/CORS, data leakage/logging, and unsafe web3/key/signing flows when relevant. "
+        "Return JSON ONLY with keys: summary (string), risk_level (low|medium|high|critical), findings (array), checks_performed (array of strings), limitations (array of strings). "
+        "Each finding: severity (critical|high|medium|low|info), category, file, line (string|null), message, evidence (string), exploit_scenario (string), recommendation, verification (string). "
+        "Be evidence-based. Do not invent files/lines. If context is missing, say so in limitations or use info severity. "
+        "Avoid false positives from scanner pattern definitions, docs/examples, or localhost/container binds unless exposure is clear."
     )
     user = (
-        "Review these GitHub diff patches. Also consider these heuristic findings and avoid duplicates:\n"
-        f"{heuristic.get('findings', [])[:20]}\n\nPATCHES:\n" + patch_text
+        "Review this GitHub change for security issues. Prioritize user safety. "
+        "Consider these heuristic findings (avoid duplicates, but keep if you can add evidence):\n"
+        f"{json.dumps(heuristic.get('findings', [])[:30])}\n\n"
+        "CODE CONTEXT (diffs + truncated full changed files where available; secrets may be redacted):\n"
+        + patch_text
     )
 
     errors: List[str] = []
@@ -500,6 +630,7 @@ async def llm_review(files: List[Dict[str, Any]], heuristic: Dict[str, Any]) -> 
     assert result is not None
     content = result["content"]
     meta = result["meta"]
+    meta["context"] = ctx_meta
 
     import json
     try:
@@ -517,28 +648,55 @@ async def llm_review(files: List[Dict[str, Any]], heuristic: Dict[str, Any]) -> 
         sev = str(it.get("severity", "info")).lower()
         if sev not in SEVERITY_ORDER:
             sev = "info"
+        msg = str(it.get("message", "")).strip()[:500]
+        evidence = str(it.get("evidence", "")).strip()[:300]
+        exploit = str(it.get("exploit_scenario", "")).strip()[:400]
+        rec = str(it.get("recommendation", "")).strip()[:800]
+        verification = str(it.get("verification", "")).strip()[:400]
+        if evidence:
+            msg = (msg + f" Evidence: {evidence}").strip()
+        if exploit:
+            rec = (rec + f" Exploit scenario: {exploit}").strip()
+        if verification:
+            rec = (rec + f" Verify fix: {verification}").strip()
         out.append({
             "severity": sev,
             "category": str(it.get("category", "security"))[:40],
             "file": it.get("file"),
             "line": (str(it.get("line")) if it.get("line") is not None else None),
-            "message": str(it.get("message", "")).strip()[:500],
-            "recommendation": str(it.get("recommendation", "")).strip()[:800],
+            "message": msg,
+            "recommendation": rec,
         })
-    return {"summary": str(parsed.get("summary", "LLM review completed.")).strip()[:1000], "findings": out, "engine": "llm", "meta": meta}
+    checks = parsed.get("checks_performed") if isinstance(parsed.get("checks_performed"), list) else []
+    limitations = parsed.get("limitations") if isinstance(parsed.get("limitations"), list) else []
+    return {
+        "summary": str(parsed.get("summary", "LLM review completed.")).strip()[:1200],
+        "risk_level": str(parsed.get("risk_level", "")).strip()[:20],
+        "checks_performed": [str(x)[:120] for x in checks[:20]],
+        "limitations": [str(x)[:200] for x in limitations[:20]],
+        "findings": out,
+        "engine": "llm",
+        "meta": meta,
+    }
 
 
-def merge_reviews(heuristic: Dict[str, Any], llm: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    if not llm:
-        return heuristic
-    combined = list(heuristic["findings"])
-    seen = set((f["severity"], f.get("file"), f["message"]) for f in combined)
-    for f in llm.get("findings", []):
+def merge_reviews(heuristic: Dict[str, Any], llm: Optional[Dict[str, Any]], extra_findings: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    base = dict(heuristic)
+    combined = list(heuristic.get("findings", []))
+    seen = set((f.get("severity"), f.get("file"), f.get("message")) for f in combined)
+    for f in (extra_findings or []):
         key = (f.get("severity"), f.get("file"), f.get("message"))
         if key in seen or not f.get("message"):
             continue
         seen.add(key)
         combined.append(f)
+    if llm:
+        for f in llm.get("findings", []):
+            key = (f.get("severity"), f.get("file"), f.get("message"))
+            if key in seen or not f.get("message"):
+                continue
+            seen.add(key)
+            combined.append(f)
     score = 100
     penalties = {"critical": 25, "high": 12, "medium": 5, "low": 2, "info": 0}
     for f in combined:
@@ -546,14 +704,23 @@ def merge_reviews(heuristic: Dict[str, Any], llm: Optional[Dict[str, Any]]) -> D
     score = max(0, min(100, score))
     has_blocker = any(f.get("severity") in ("critical", "high") for f in combined)
     passed = (not has_blocker) and score >= 80
-    summary = llm.get("summary") or heuristic["summary"]
+    summary = (llm or {}).get("summary") or heuristic.get("summary")
     combined.sort(key=lambda x: (SEVERITY_ORDER.get(x.get("severity", "info"), 9), x.get("file") or ""))
-    out = dict(heuristic)
+    out = dict(base)
+    stats = dict(heuristic.get("stats", {}))
+    if llm:
+        stats["engine"] = "heuristic-v2+llm"
+    if extra_findings:
+        stats["extra_checks"] = len(extra_findings)
     out.update({
         "passed": passed,
         "score": score,
         "summary": summary,
         "findings": combined,
-        "stats": {**heuristic.get("stats", {}), "engine": "heuristic-v2+llm"},
+        "stats": stats,
     })
+    if llm:
+        out["llm_checks_performed"] = llm.get("checks_performed") or []
+        out["llm_limitations"] = llm.get("limitations") or []
+        out["llm_risk_level"] = llm.get("risk_level")
     return out
